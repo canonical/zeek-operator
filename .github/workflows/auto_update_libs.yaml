@@ -1,0 +1,14 @@
+name: Auto-update charm libraries
+
+on:
+  schedule:
+    - cron: "0 1 * * *"
+
+jobs:
+  auto-update-libs:
+    uses: canonical/operator-workflows/.github/workflows/auto_update_charm_libs.yaml@9d15b03256c647ab80fccffbb376cc1f8fbd4845  # main
+    permissions:
+      contents: write
+      pull-requests: write
+      id-token: write
+    secrets: inherit

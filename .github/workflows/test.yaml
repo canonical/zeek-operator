@@ -1,0 +1,14 @@
+name: Tests
+
+on:
+  pull_request:
+
+jobs:
+  unit-tests:
+    uses: canonical/operator-workflows/.github/workflows/test.yaml@9d15b03256c647ab80fccffbb376cc1f8fbd4845  # main
+    permissions:
+      contents: read
+      pull-requests: write
+    secrets: inherit
+    with:
+      with-uv: true
