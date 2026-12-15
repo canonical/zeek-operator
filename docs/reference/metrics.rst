@@ -1,49 +1,28 @@
 .. meta::
-   :description: Reference documentation for the metrics exposed by the Zeek charm.
+   :description: Reference documentation for the alerting and monitoring metrics provided by the __charm_name__ charm.
 
 .. _reference_metrics:
 
 Metrics
 =======
 
-Each Zeek process exposes its own Prometheus endpoint on localhost. The charm
-publishes the endpoints over the ``cos-agent`` relation.
+.. TODO: Fill in this information or remove if not applicable.
+   Remember to update this file for your charm!! 
+   If applicable, use this placeholder to include information on the alerting
+   and monitoring metrics that exist for this charm. 
 
-.. list-table::
-    :header-rows: 1
+   List the metrics and include a brief explanation of each one
+   (including units, if applicable). End each item with a period.
 
-    * - Process
-      - Port
-    * - Manager
-      - ``9991``
-    * - Logger
-      - ``9992``
-    * - Proxy
-      - ``9993``
-    * - Worker (first interface)
-      - ``9994``
-    * - Worker (each additional interface)
-      - one port higher, in ``zeek.conf`` section order
+   Add a description of the metrics:
+   * Are there metrics for containers, non-containerised workloads, snaps, or something else?
+   * How are the metrics defined or added?
+   * In what container is the metric run? What statistics or values does the metric provide? 
+   * How is the container started? 
+   * On what port(s) does the metric listen?
 
-Useful metric families include:
-
-* ``zeek_net_received_packets_total`` and
-  ``zeek_net_received_bytes_total`` — packets and bytes observed.
-* ``zeek_net_dropped_packets_total``, ``zeek_net_link_packets_total`` and
-  ``zeek_net_packet_lag_seconds`` — worker capture health.
-* ``zeek_log_writer_writes_total``,
-  ``zeek_log_writer_discarded_writes_total`` and
-  ``zeek_log_stream_writes_total`` — log write activity.
-* ``zeek_events_queued_total``, ``zeek_events_dispatched_total`` and
-  ``zeek_event_queue_overflow_drains_total`` — event loop pressure.
-* ``zeek_cluster_zeromq_xpub_drops_total``,
-  ``zeek_cluster_zeromq_log_push_drops_total`` and
-  ``zeek_cluster_onloop_queue_blocks_total`` — cluster transport health.
-* ``zeek_active_sessions`` and ``zeek_total_sessions_total`` — session state.
-* ``process_cpu_user_seconds_total``, ``process_cpu_system_seconds_total``,
-  ``process_resident_memory_bytes`` and ``process_open_fds`` — process
-  resource usage.
-* ``zeek_version_info`` — the running Zeek version.
-
-All Zeek metrics carry a ``node`` label. ``cos-agent`` adds the
-``zeek_process`` and ``zeek_interface`` labels.
+   EXAMPLE LIST:
+   * **keys_added**: Number of new keys added since startup.
+   * **keys_ignored**: Number of keys with no-op (unchanged) updates.
+   * **keys_removed**: Number of keys removed since startup.
+   * **http_request_duration_seconds**: Time spent generating HTTP responses.
