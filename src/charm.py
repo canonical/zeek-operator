@@ -18,17 +18,6 @@ from zeek import ZeekWorkload
 logger = logging.getLogger(__name__)
 
 
-def _failed_services_message(failed: list[str], *, restarted: bool) -> str:
-    """Build a status message that names the failed services."""
-    state = "failed and were restarted" if restarted else "failed"
-    message = f"Zeek services {state}: {', '.join(failed)}"
-    if not restarted:
-        message += "; check monitored-interfaces"
-    if len(message) > 200:
-        message = f"{message[:197]}..."
-    return message
-
-
 class ZeekCharm(ops.CharmBase):
     """Deploy and operate Zeek on a machine subordinate unit."""
 
@@ -87,10 +76,12 @@ class ZeekCharm(ops.CharmBase):
         current_failures = self._workload.failed_services(state.monitored_interfaces)
         failures = sorted(set(earlier_failures) | set(current_failures))
         if failures:
-            restarted = bool(earlier_failures) and not current_failures
             logger.error("Failed Zeek services: %s", ", ".join(failures))
+            names = ", ".join(failures[:3])
+            if len(failures) > 3:
+                names += f" (+{len(failures) - 3} more)"
             self.unit.status = ops.BlockedStatus(
-                _failed_services_message(failures, restarted=restarted)
+                f"Zeek services failed: {names}; check monitored-interfaces"
             )
             return
         self.unit.status = ops.ActiveStatus()
