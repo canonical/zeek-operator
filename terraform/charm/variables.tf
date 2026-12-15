@@ -1,10 +1,10 @@
-# Copyright 2025 Canonical Ltd.
+# Copyright 2026 Canonical Ltd.
 # See LICENSE file for licensing details.
 
 variable "app_name" {
   description = "Name of the application in the Juju model."
   type        = string
-  default     = "netbox-k8s"
+  default     = "zeek"
   nullable    = false
 }
 
@@ -22,7 +22,7 @@ variable "channel" {
 }
 
 variable "config" {
-  description = "Application config. Details about available options can be found at https://charmhub.io/netbox-k8s/configurations."
+  description = "Application config. Details about available options can be found at https://charmhub.io/zeek/configurations."
   type        = map(string)
   default     = {}
 }
@@ -43,16 +43,4 @@ variable "revision" {
   description = "Revision number of the charm"
   type        = number
   default     = null
-}
-
-variable "storage_directives" {
-  description = "Map of storage used by the application."
-  type        = map(string)
-  default     = {}
-}
-
-variable "units" {
-  description = "Number of units to deploy"
-  type        = number
-  default     = 1
 }
