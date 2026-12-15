@@ -126,10 +126,20 @@ def test_remove_deletes_wrapper_and_config(
     config_file.write_text("config")
     pin_file = tmp_path / "zeek-charm.pref"
     pin_file.write_text("pin")
+    mount_file = tmp_path / "var-log-zeek.mount"
+    mount_file.write_text("mount")
     reloads: list[bool] = []
+    commands: list[list[str]] = []
     monkeypatch.setattr(zeek, "ZEEK_SYSTEMD_GENERATOR_WRAPPER", wrapper)
     monkeypatch.setattr(zeek, "APT_PREFERENCES_FILE", pin_file)
+    monkeypatch.setattr(zeek, "ZEEK_LOG_MOUNT_FILE", mount_file)
     monkeypatch.setattr(zeek.ZeekWorkload, "stop", lambda _self: None)
+
+    def run(command: list[str]) -> str:
+        commands.append(command)
+        return ""
+
+    monkeypatch.setattr(zeek, "_run", run)
     monkeypatch.setattr(zeek.systemd, "daemon_reload", lambda: reloads.append(True))
 
     zeek.ZeekWorkload().remove()
@@ -137,6 +147,8 @@ def test_remove_deletes_wrapper_and_config(
     assert not wrapper.exists()
     assert not config_file.exists()
     assert not pin_file.exists()
+    assert not mount_file.exists()
+    assert commands == [[zeek.SYSTEMCTL, "disable", "--now", "var-log-zeek.mount"]]
     assert reloads == [True]
 
 
