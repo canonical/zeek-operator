@@ -19,6 +19,6 @@ jobs:
       contents: read
     secrets: inherit
     with:
-      k8s-controller: true
-      #lxd-controller: true
+      lxd-controller: true
+      # k8s-controller: true
       terraform-directories: '["terraform/charm"]'
