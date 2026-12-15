@@ -1,0 +1,20 @@
+# Copyright 2026 Canonical Ltd.
+# See LICENSE file for licensing details.
+
+version_schema: 2
+
+changes:
+- title: Add the Zeek Terraform module
+  author: Ignavar
+  type: minor
+  description: |
+    Add a CC008-compliant Terraform module for deploying the Zeek subordinate
+    charm, including LXD-backed module tests and provided/required endpoint
+    outputs.
+  urls:
+    pr:
+      - "https://github.com/canonical/zeek-operator/pull/21"
+    related_doc: null
+    related_issue: null
+  visibility: internal
+  highlight: false
