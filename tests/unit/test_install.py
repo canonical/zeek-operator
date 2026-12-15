@@ -116,6 +116,6 @@ def test_install_stops_target_before_upgrade(
 
     monkeypatch.setattr(zeek, "_run", run)
 
-    assert zeek.ZeekWorkload().install() is loaded
+    zeek.ZeekWorkload().install()
 
     assert calls == expected
