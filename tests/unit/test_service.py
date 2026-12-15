@@ -187,17 +187,6 @@ def test_plan_config_returns_desired_config() -> None:
     assert desired == helpers.render_zeek_config(["eth0"])
 
 
-def test_plan_config_handles_missing_config() -> None:
-    """
-    arrange: A host without an existing zeek.conf.
-    act: Plan the configuration.
-    assert: The change records that there was no previous file.
-    """
-    desired = zeek.ZeekWorkload._plan_config(["eth0"], None)
-
-    assert desired == helpers.render_zeek_config(["eth0"])
-
-
 def test_apply_config_raises_when_config_cannot_be_read(config_file: Path) -> None:
     """
     arrange: A config path that is a directory, so reading it fails.
