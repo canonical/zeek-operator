@@ -666,6 +666,7 @@ def test_install_replaces_wrapper_without_stopping_unloaded_target(
     assert calls == []
     assert wrapper.read_text() == "new wrapper"
 
+
 def test_install_does_not_restart_target_after_apt_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

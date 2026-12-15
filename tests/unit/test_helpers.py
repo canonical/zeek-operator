@@ -3,6 +3,7 @@
 
 """Unit tests for host helpers and config rendering."""
 
+import subprocess  # nosec B404 - test only
 from pathlib import Path
 
 import pytest
@@ -89,17 +90,15 @@ def test_discover_interfaces_skips_physical_port_under_juju_bridge(
 
 def test_interface_exists_uses_kernel_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
     """
-    arrange: A kernel lookup that knows eth0 but not eth9.
+    arrange: A kernel interface list containing eth0 but not eth9.
     act: Check both interfaces.
     assert: Existence follows the kernel.
     """
-
-    def nametoindex(name: str) -> int:
-        if name == "eth0":
-            return 2
-        raise OSError("no such device")
-
-    monkeypatch.setattr(helpers.socket, "if_nametoindex", nametoindex)
+    monkeypatch.setattr(
+        helpers.socket,
+        "if_nameindex",
+        lambda: [(1, "lo"), (2, "eth0")],
+    )
 
     assert helpers.interface_exists("eth0") is True
     assert helpers.interface_exists("eth9") is False
@@ -161,16 +160,49 @@ def test_section_names_are_safe_unique_and_preserve_interface_names() -> None:
         assert f"interface = af_packet::{interface}" in rendered
 
 
-def test_interface_exists_handles_value_error(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_interface_exists_requires_an_exact_name(monkeypatch: pytest.MonkeyPatch) -> None:
     """
-    arrange: A kernel lookup that raises ValueError for an invalid name.
+    arrange: A kernel interface list containing eth0.
+    act: Check names that only match an ioctl alias or contain injected lines.
+    assert: Only the exact interface name is accepted.
+    """
+    monkeypatch.setattr(
+        helpers.socket,
+        "if_nameindex",
+        lambda: [(1, "lo"), (2, "eth0")],
+    )
+
+    assert helpers.interface_exists("eth0:1") is False
+    assert helpers.interface_exists("eth0\n[interface injected]") is False
+
+
+def test_interface_exists_handles_kernel_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    arrange: A kernel interface listing that fails.
     act: Check whether the interface exists.
     assert: The name is treated as absent.
     """
 
-    def fail(_name: str) -> int:
-        raise ValueError("invalid name")
+    def fail() -> list[tuple[int, str]]:
+        raise OSError("netlink failed")
 
-    monkeypatch.setattr(helpers.socket, "if_nametoindex", fail)
+    monkeypatch.setattr(helpers.socket, "if_nameindex", fail)
 
-    assert helpers.interface_exists("bad/name") is False
+    assert helpers.interface_exists("eth0") is False
+
+
+def test_run_reports_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    arrange: A command that exceeds its timeout.
+    act: Run the command.
+    assert: A dedicated timeout error is raised so callers can avoid recovery
+        actions while the command's descendants may still be running.
+    """
+
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise subprocess.TimeoutExpired(cmd=["apt-get"], timeout=600)
+
+    monkeypatch.setattr(helpers.subprocess, "run", fail)
+
+    with pytest.raises(helpers.ZeekCommandTimeoutError, match="timed out"):
+        helpers._run(["apt-get", "install"])
