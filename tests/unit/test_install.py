@@ -128,6 +128,37 @@ def test_ensure_directories_creates_log_mount(
     assert reloads == [True, True]
 
 
+def test_ensure_directories_replaces_legacy_log_symlink(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """
+    arrange: A legacy /var/log/zeek symlink to the logger directory.
+    act: Prepare the Zeek directories.
+    assert: The symlink is replaced by a real directory exposed by the mount.
+    """
+    spool_dir = tmp_path / "spool"
+    logger_dir = spool_dir / "logger-1"
+    logger_dir.mkdir(parents=True)
+    log_dir = tmp_path / "var-log-zeek"
+    log_dir.symlink_to(logger_dir)
+    mount_file = tmp_path / "var-log-zeek.mount"
+    monkeypatch.setattr(zeek, "ZEEK_SPOOL_DIR", spool_dir)
+    monkeypatch.setattr(zeek, "ZEEK_LOGGER_DIR", logger_dir)
+    monkeypatch.setattr(zeek, "ZEEK_LOG_DIR", log_dir)
+    monkeypatch.setattr(zeek, "ZEEK_LOG_MOUNT_FILE", mount_file)
+    monkeypatch.setattr(zeek, "ZEEK_LOG_MOUNT_UNIT", "var-log-zeek.mount")
+    monkeypatch.setattr(zeek.pwd, "getpwnam", lambda _name: SimpleNamespace(pw_uid=os.getuid()))
+    monkeypatch.setattr(zeek.grp, "getgrnam", lambda _name: SimpleNamespace(gr_gid=os.getgid()))
+    monkeypatch.setattr(zeek, "_run", lambda _command: "")
+    monkeypatch.setattr(zeek.systemd, "daemon_reload", lambda: None)
+
+    zeek.ZeekWorkload()._ensure_directories()
+
+    assert log_dir.is_dir()
+    assert not log_dir.is_symlink()
+    assert f"What={logger_dir}" in mount_file.read_text()
+
+
 def test_ubuntu_codename_supported(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     arrange: An os-release with a supported codename.

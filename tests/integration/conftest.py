@@ -9,6 +9,8 @@ from collections.abc import Generator
 import jubilant
 import pytest
 
+WAIT_TIMEOUT_SECONDS = 10 * 60
+
 
 @pytest.fixture(scope="session", name="base")
 def base_fixture(request: pytest.FixtureRequest) -> str:
@@ -44,21 +46,21 @@ def juju_fixture(request: pytest.FixtureRequest) -> Generator[jubilant.Juju, Non
 
     use_existing = request.config.getoption("--use-existing", default=False)
     if use_existing:
-        juju = jubilant.Juju()
+        juju = jubilant.Juju(wait_timeout=WAIT_TIMEOUT_SECONDS)
         yield juju
         show_debug_log(juju)
         return
 
     model = request.config.getoption("--model")
     if model:
-        juju = jubilant.Juju(model=model)
+        juju = jubilant.Juju(model=model, wait_timeout=WAIT_TIMEOUT_SECONDS)
         yield juju
         show_debug_log(juju)
         return
 
     keep_models = typing.cast(bool, request.config.getoption("--keep-models"))
     with jubilant.temp_model(keep=keep_models) as juju:
-        juju.wait_timeout = 10 * 60
+        juju.wait_timeout = WAIT_TIMEOUT_SECONDS
         yield juju
         show_debug_log(juju)
         return
