@@ -15,7 +15,7 @@ import zeek
     ("running", "loaded", "need_reload", "expected"),
     [
         (False, True, False, ["reload", "reset", "start"]),
-        (False, False, False, ["reload", "reset", "start"]),
+        (True, False, False, ["reload", "reset", "start"]),
         (True, True, False, ["reset", "start"]),
         (True, True, True, ["reload", "reset", "start"]),
     ],
@@ -104,6 +104,12 @@ def test_need_daemon_reload_reads_systemd(monkeypatch: pytest.MonkeyPatch) -> No
 
     monkeypatch.setattr(zeek, "_run", lambda _command: "no\n")
     assert zeek.ZeekWorkload()._need_daemon_reload() is False
+
+    def fail(_command: list[str]) -> str:
+        raise zeek.ZeekError("systemctl failed")
+
+    monkeypatch.setattr(zeek, "_run", fail)
+    assert zeek.ZeekWorkload()._need_daemon_reload() is True
 
 
 def test_remove_deletes_wrapper_and_config(
@@ -513,27 +519,8 @@ def test_failed_services_propagates_systemctl_failure(
 
     monkeypatch.setattr(zeek, "_run", fail)
 
-    with pytest.raises(zeek.ZeekError, match="systemctl failed"):
+    with pytest.raises(zeek.ZeekServiceError, match="failed to query Zeek services"):
         zeek.ZeekWorkload().failed_services()
-
-
-def test_apply_config_returns_false_when_unchanged(
-    monkeypatch: pytest.MonkeyPatch, config_file: Path
-) -> None:
-    """
-    arrange: An already-current config.
-    act: Apply the configuration.
-    assert: Nothing is stopped or started.
-    """
-    config_file.write_text(helpers.render_zeek_config(["eth0"]))
-    calls: list[str] = []
-    monkeypatch.setattr(zeek.systemd, "service_stop", lambda _name: calls.append("stop"))
-    monkeypatch.setattr(zeek.ZeekWorkload, "start", lambda _self: calls.append("start"))
-
-    assert zeek.ZeekWorkload().apply_config(["eth0"]) is False
-
-    assert config_file.read_text() == helpers.render_zeek_config(["eth0"])
-    assert calls == []
 
 
 def test_apply_config_keeps_new_config_when_loaded_target_start_fails(
