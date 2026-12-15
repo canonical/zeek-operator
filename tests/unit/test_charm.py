@@ -14,7 +14,7 @@ import pytest
 import charm
 import state
 from charm import ZeekCharm
-from errors import ZeekError, ZeekInvalidConfigError, ZeekServiceError
+from errors import ZeekError, ZeekServiceError
 
 
 @pytest.fixture(name="workload")
@@ -124,15 +124,16 @@ def test_config_changed_blocks_on_interface_error(
 
     assert state_out.unit_status == ops.testing.BlockedStatus(expected_status)
     assert expected_status in caplog.text
+    workload.install.assert_not_called()
     workload.apply_config.assert_not_called()
 
 
-def test_config_changed_start_failure_raises_service_error(
+def test_config_changed_apply_failure_raises_service_error(
     workload: SimpleNamespace,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
-    arrange: A workload that cannot start the new configuration.
+    arrange: A changed configuration whose apply step fails.
     act: Run the config-changed hook.
     assert: The service error propagates so Juju reports the unit in error.
     """
@@ -152,29 +153,6 @@ def test_config_changed_start_failure_raises_service_error(
         )
 
     assert isinstance(exc_info.value.__cause__, ZeekServiceError)
-
-
-def test_reconcile_blocks_before_installing_when_interfaces_fail(
-    workload: SimpleNamespace,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """
-    arrange: Interface selection failing before installation.
-    act: Run the install hook.
-    assert: The workload is not installed or configured.
-    """
-    context = ops.testing.Context(charm_type=ZeekCharm)
-
-    def fail(_value: str) -> list[str]:
-        raise ZeekInvalidConfigError("interface missing")
-
-    monkeypatch.setattr(state.CharmState, "select_interfaces", fail)
-
-    state_out = context.run(context.on.install(), ops.testing.State())
-
-    workload.install.assert_not_called()
-    workload.apply_config.assert_not_called()
-    assert state_out.unit_status == ops.testing.BlockedStatus("interface missing")
 
 
 @pytest.mark.parametrize("event_name", ["stop", "remove"])
