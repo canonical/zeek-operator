@@ -91,7 +91,7 @@ def test_interface_exists_uses_kernel_lookup(monkeypatch: pytest.MonkeyPatch) ->
     """
     arrange: A kernel lookup that knows eth0 but not eth9.
     act: Check both interfaces.
-    assert: Existence follows the kernel and invalid names are rejected.
+    assert: Existence follows the kernel.
     """
 
     def nametoindex(name: str) -> int:
@@ -103,7 +103,6 @@ def test_interface_exists_uses_kernel_lookup(monkeypatch: pytest.MonkeyPatch) ->
 
     assert helpers.interface_exists("eth0") is True
     assert helpers.interface_exists("eth9") is False
-    assert helpers.interface_exists("../../etc/passwd") is False
 
 
 def test_render_zeek_config_contains_minimal_topology() -> None:

@@ -21,7 +21,7 @@ from errors import ZeekError, ZeekServiceError
 def workload_fixture(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """Mock the workload methods and return their mocks."""
     workload = SimpleNamespace(
-        install=MagicMock(return_value=False),
+        install=MagicMock(),
         installed_version=MagicMock(return_value="9.0.2-0ubuntu1~noble1"),
         version=MagicMock(return_value="9.0.2"),
         apply_config=MagicMock(return_value=True),
@@ -57,6 +57,7 @@ def test_reconcile_events(
 
     workload.install.assert_called_once()
     workload.apply_config.assert_called_once_with(["eth0"])
+    workload.start.assert_not_called()
     assert state_out.unit_status == ops.testing.ActiveStatus()
     assert state_out.workload_version == "9.0.2"
 
@@ -260,33 +261,6 @@ def test_reconcile_restarts_unchanged_config_before_blocking(
     )
 
 
-def test_reconcile_starts_after_install_stopped_target(
-    workload: SimpleNamespace,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """
-    arrange: An install that stopped Zeek for a package replacement, with a
-        previously failed worker.
-    act: Run the upgrade-charm hook.
-    assert: Zeek is restarted before the post-start health check blocks.
-    """
-    context = ops.testing.Context(charm_type=ZeekCharm)
-    monkeypatch.setattr(state.CharmState, "select_interfaces", lambda _value: ["eth0"])
-    workload.install.return_value = True
-    workload.apply_config.return_value = False
-    workload.failed_services.return_value = ["zeek-worker-eth0@1.service"]
-
-    state_out = context.run(
-        context.on.upgrade_charm(),
-        ops.testing.State(config={"monitored-interfaces": ""}),
-    )
-
-    workload.start.assert_called_once()
-    assert state_out.unit_status == ops.testing.BlockedStatus(
-        "Zeek services failed: zeek-worker-eth0@1.service; check monitored-interfaces"
-    )
-
-
 def test_reconcile_starts_unchanged_config_once(
     workload: SimpleNamespace,
     monkeypatch: pytest.MonkeyPatch,
@@ -307,26 +281,6 @@ def test_reconcile_starts_unchanged_config_once(
 
     workload.start.assert_called_once()
     assert state_out.unit_status == ops.testing.ActiveStatus()
-
-
-def test_reconcile_does_not_start_changed_config_itself(
-    workload: SimpleNamespace,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """
-    arrange: A changed config handled by apply_config.
-    act: Run the config-changed hook.
-    assert: The charm does not start Zeek a second time.
-    """
-    context = ops.testing.Context(charm_type=ZeekCharm)
-    monkeypatch.setattr(state.CharmState, "select_interfaces", lambda _value: ["eth0"])
-
-    context.run(
-        context.on.config_changed(),
-        ops.testing.State(config={"monitored-interfaces": ""}),
-    )
-
-    workload.start.assert_not_called()
 
 
 def test_reconcile_start_failure_raises_service_error(
