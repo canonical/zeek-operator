@@ -1,37 +1,23 @@
 .. meta::
-   :description: Reference documentation for all relation endpoints supported by the Zeek charm.
+   :description: Reference documentation for all relation endpoints supported by the __charm_name__ charm.
 
 .. _reference_relation_endpoints:
 
 Relation endpoints
 ==================
 
-``general-info``
-----------------
+.. TODO: Use the template below to add information about integrations supported by this charm.
 
-* **Interface**: ``juju-info``
-* **Role**: requirer
-* **Scope**: container
+Integration example
+-------------------
 
-The implicit relation to the principal application. It places the Zeek
-subordinate on the same machine as the principal unit.
+* **Interface**:
+* **Supported charms**: 
 
-.. code-block:: bash
+Description here.
 
-   juju integrate <principal>:juju-info zeek:general-info
-
-``cos-agent``
--------------
-
-* **Interface**: ``cos_agent``
-* **Role**: provider
-* **Limit**: 1
-
-Exposes Zeek's Prometheus metrics endpoints to the COS agent, such as the
-OpenTelemetry Collector machine charm. Grafana Agent is deprecated but remains
-compatible. Each process exposes ``/metrics`` on a localhost port: manager
-``9991``, logger ``9992``, proxy ``9993`` and workers from ``9994`` onwards.
+Example <integration-name> integrate command: 
 
 .. code-block:: bash
 
-   juju integrate zeek:cos-agent opentelemetry-collector:cos-agent
+   juju integrate __charm_name__ <supported-charm>:<integration-name>
