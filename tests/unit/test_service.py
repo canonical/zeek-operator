@@ -597,3 +597,41 @@ def test_remove_logs_unlink_failure(
     assert wrapper.is_dir()
     assert not config_file.exists()
     assert not pin_file.exists()
+
+
+def test_failed_services_reports_missing_masked_and_inactive_workers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    arrange: A masked worker, an inactive worker and a missing worker.
+    act: Check the expected workers for three interfaces.
+    assert: All three are reported as unhealthy.
+    """
+    output = (
+        "zeek-worker-eth0@1.service masked inactive dead Worker\n"
+        "zeek-worker-eth1@1.service loaded inactive dead Worker\n"
+    )
+    monkeypatch.setattr(zeek, "_run", lambda _command: output)
+
+    assert zeek.ZeekWorkload().failed_services(["eth0", "eth1", "eth2"]) == [
+        "zeek-worker-eth0@1.service",
+        "zeek-worker-eth1@1.service",
+        "zeek-worker-eth2@1.service",
+    ]
+
+
+def test_failed_services_accepts_active_and_starting_workers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    arrange: One active worker and one still starting.
+    act: Check the expected workers.
+    assert: Neither is reported.
+    """
+    output = (
+        "zeek-worker-eth0@1.service loaded active running Worker\n"
+        "zeek-worker-eth1@1.service loaded activating start Worker\n"
+    )
+    monkeypatch.setattr(zeek, "_run", lambda _command: output)
+
+    assert zeek.ZeekWorkload().failed_services(["eth0", "eth1"]) == []
