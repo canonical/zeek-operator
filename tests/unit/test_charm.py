@@ -351,3 +351,24 @@ def test_reconcile_reports_worker_failure_cleared_by_recovery(
     assert state_out.unit_status == ops.testing.BlockedStatus(
         "Zeek services failed: zeek-worker-eth0@1.service; check monitored-interfaces"
     )
+
+
+def test_reconcile_skips_failure_snapshot_for_changed_config(
+    workload: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    arrange: A changed configuration handled by apply_config.
+    act: Run the config-changed hook.
+    assert: Only the post-start health check queries services.
+    """
+    context = ops.testing.Context(charm_type=ZeekCharm)
+    monkeypatch.setattr(state.CharmState, "select_interfaces", lambda _value: ["eth0"])
+
+    state_out = context.run(
+        context.on.config_changed(),
+        ops.testing.State(config={"monitored-interfaces": ""}),
+    )
+
+    workload.failed_services.assert_called_once_with(["eth0"])
+    assert state_out.unit_status == ops.testing.ActiveStatus()

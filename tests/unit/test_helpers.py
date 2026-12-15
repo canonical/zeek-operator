@@ -195,8 +195,7 @@ def test_run_reports_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     arrange: A command that exceeds its timeout.
     act: Run the command.
-    assert: A dedicated timeout error is raised so callers can avoid recovery
-        actions while the command's descendants may still be running.
+    assert: TimeoutExpired is wrapped as a ZeekError instead of leaking.
     """
 
     def fail(*_args: object, **_kwargs: object) -> None:
@@ -204,5 +203,5 @@ def test_run_reports_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(helpers.subprocess, "run", fail)
 
-    with pytest.raises(helpers.ZeekCommandTimeoutError, match="timed out"):
+    with pytest.raises(helpers.ZeekError, match="timed out"):
         helpers._run(["apt-get", "install"])
