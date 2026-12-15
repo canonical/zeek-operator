@@ -59,7 +59,7 @@ logger = logging.getLogger(__name__)
 class ZeekWorkload:
     """Install and manage the Zeek workload."""
 
-    def install(self) -> None:
+    def install(self) -> bool:
         """Ensure the pinned Zeek package and the systemd generator are present.
 
         When the installed version differs from the pin, the apt cache is
@@ -68,12 +68,16 @@ class ZeekWorkload:
         unavailable pin leaves the workload running. The next start reloads
         systemd and starts the new binary.
 
+        Returns:
+            ``True`` when the target was stopped for a package or wrapper
+            replacement.
+
         Raises:
             ZeekInstallError: If the package repository, package, user or
                 systemd generator wrapper cannot be prepared.
         """
         self._ensure_ppa()
-        self._ensure_pinned_package()
+        stopped = self._ensure_pinned_package()
         self._ensure_user_and_group()
         wrapper = self._stage_generator_wrapper()
         if wrapper is not None:
@@ -83,6 +87,7 @@ class ZeekWorkload:
                     only_if_loaded=True,
                     error=ZeekInstallError,
                 )
+                stopped = stopped or was_loaded
                 try:
                     os.replace(wrapper, ZEEK_SYSTEMD_GENERATOR_WRAPPER)
                 except OSError as exc:
@@ -97,8 +102,9 @@ class ZeekWorkload:
                 except OSError:
                     logger.warning("Failed to remove staged wrapper %s", wrapper)
         self._ensure_directories()
+        return stopped
 
-    def _ensure_pinned_package(self) -> None:
+    def _ensure_pinned_package(self) -> bool:
         """Install the pinned package unless it is already present."""
         pinned_version = ZEEK_PACKAGE_VERSION_BY_CODENAME[self._ubuntu_codename()]
         installed_version = self.installed_version()
@@ -106,8 +112,8 @@ class ZeekWorkload:
             self._ensure_pinned_available(pinned_version)
         self._ensure_apt_pin(pinned_version)
         if installed_version == pinned_version:
-            return
-        self._install_pinned_package(pinned_version)
+            return False
+        return self._install_pinned_package(pinned_version)
 
     def _ensure_apt_pin(self, pinned_version: str) -> None:
         """Keep apt from moving zeek-core away from the charm's pin.
@@ -158,11 +164,14 @@ class ZeekWorkload:
                 f"{ZEEK_PACKAGE}={pinned_version} is not available from apt: {exc}"
             ) from exc
 
-    def _install_pinned_package(self, pinned_version: str) -> None:
+    def _install_pinned_package(self, pinned_version: str) -> bool:
         """Stop Zeek and install the pinned package.
 
         Args:
             pinned_version: Exact package version to install.
+
+        Returns:
+            ``True`` when the target was loaded before the stop.
 
         Raises:
             ZeekInstallError: If apt cannot install the package.
@@ -180,6 +189,7 @@ class ZeekWorkload:
             raise ZeekInstallError(
                 f"failed to install the {ZEEK_PACKAGE} package at {pinned_version}: {exc}"
             ) from exc
+        return was_loaded
 
     def _install_package(self, pinned_version: str) -> None:
         """Install the exact pinned package version, allowing downgrades.

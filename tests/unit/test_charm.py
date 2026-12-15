@@ -19,10 +19,10 @@ from charm import ZeekCharm
 def workload_fixture(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """Mock the workload methods and return their mocks."""
     workload = SimpleNamespace(
-        install=MagicMock(),
+        install=MagicMock(return_value=False),
         installed_version=MagicMock(return_value="9.0.2-0ubuntu1~noble1"),
         version=MagicMock(return_value="9.0.2"),
-        apply_config=MagicMock(),
+        apply_config=MagicMock(return_value=True),
         start=MagicMock(),
         failed_services=MagicMock(return_value=[]),
         stop=MagicMock(),
@@ -79,4 +79,29 @@ def test_reconcile_checks_health_before_restarting_unchanged_config(
     )
 
     workload.start.assert_not_called()
+    assert state_out.unit_status == ops.testing.BlockedStatus("Zeek services failed; see logs")
+
+
+def test_reconcile_starts_after_install_stopped_target(
+    workload: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    arrange: An install that stopped Zeek for a package replacement, with a
+        previously failed worker.
+    act: Run the upgrade-charm hook.
+    assert: Zeek is restarted before the post-start health check blocks.
+    """
+    context = ops.testing.Context(charm_type=ZeekCharm)
+    monkeypatch.setattr(state.CharmState, "select_interfaces", lambda _value: ["eth0"])
+    workload.install.return_value = True
+    workload.apply_config.return_value = False
+    workload.failed_services.return_value = ["zeek-worker-eth0@1.service"]
+
+    state_out = context.run(
+        context.on.upgrade_charm(),
+        ops.testing.State(config={"monitored-interfaces": ""}),
+    )
+
+    workload.start.assert_called_once()
     assert state_out.unit_status == ops.testing.BlockedStatus("Zeek services failed; see logs")

@@ -55,12 +55,12 @@ class ZeekCharm(ops.CharmBase):
             if self._workload.installed_version() is None:
                 self.unit.status = ops.MaintenanceStatus("installing Zeek")
             state = CharmState.from_charm(self)
-            self._workload.install()
+            stopped = self._workload.install()
             if version := self._workload.version():
                 self.unit.set_workload_version(version)
             changed = self._workload.apply_config(state.monitored_interfaces)
             if not changed:
-                if self._block_if_services_failed():
+                if not stopped and self._block_if_services_failed():
                     return
                 self._workload.start()
         except ZeekError as exc:
