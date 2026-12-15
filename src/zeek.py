@@ -705,7 +705,7 @@ class ZeekWorkload:
                 if current == wrapper and executable:
                     return None
             temporary = ZEEK_SYSTEMD_GENERATOR_WRAPPER.with_name(
-                ZEEK_SYSTEMD_GENERATOR_WRAPPER.name + ".tmp"
+                f".{ZEEK_SYSTEMD_GENERATOR_WRAPPER.name}.tmp"
             )
             temporary.write_text(wrapper, encoding="utf-8")
             os.chmod(temporary, 0o700)
