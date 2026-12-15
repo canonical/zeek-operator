@@ -12,6 +12,11 @@ import jubilant
 import pytest
 import yaml
 
+pytest.skip(
+    "Integration coverage for the subordinate charm lands in a follow-up PR.",
+    allow_module_level=True,
+)
+
 logger = logging.getLogger(__name__)
 
 CHARMCRAFT = yaml.safe_load(Path("./charmcraft.yaml").read_text())

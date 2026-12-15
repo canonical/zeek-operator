@@ -1,107 +1,107 @@
 #!/usr/bin/env python3
 
-# Copyright 2025 Canonical Ltd.
+# Copyright 2026 Canonical Ltd.
 # See LICENSE file for licensing details.
 
-# Learn more at: https://documentation.ubuntu.com/juju/3.6/howto/manage-charms/#build-a-charm
-
-"""Charm the service.
-
-Refer to the following post for a quick-start guide that will help you
-develop a new k8s charm using the Operator Framework:
-
-https://discourse.charmhub.io/t/4208
-"""
+"""Charmed Operator for Zeek network security monitoring."""
 
 import logging
 import typing
 
 import ops
-from ops import pebble
+
+from errors import ZeekError, ZeekRollbackError
+from state import CharmState
+from zeek import ZeekWorkload
 
 # Log messages can be retrieved using juju debug-log
 logger = logging.getLogger(__name__)
 
-VALID_LOG_LEVELS = ["info", "debug", "warning", "error", "critical"]
 
-
-class Charm(ops.CharmBase):
-    """Charm implementing holistic reconciliation pattern.
-
-    The holistic pattern centralizes all state reconciliation logic into a single
-    reconcile method that is called from all event handlers. This ensures consistency
-    and reduces code duplication.
-    See https://documentation.ubuntu.com/ops/latest/explanation/holistic-vs-delta-charms/
-    for more information.
-    """
+class ZeekCharm(ops.CharmBase):
+    """Deploy and operate Zeek on a machine subordinate unit."""
 
     def __init__(self, *args: typing.Any):
-        """Construct.
+        """Construct the charm.
 
         Args:
-            args: Arguments passed to the CharmBase parent constructor.
+            args: Arguments passed to the ``CharmBase`` constructor.
         """
         super().__init__(*args)
-        self.framework.observe(self.on.httpbin_pebble_ready, self._on_httpbin_pebble_ready)
-        self.framework.observe(self.on.config_changed, self._on_config_changed)
+        self._workload = ZeekWorkload()
 
-    def reconcile(self) -> None:
-        """Holistic reconciliation method.
+        # Every event that can change the desired state goes through the same
+        # reconciliation path. Non-repeatable lifecycle events (stop and
+        # remove) are handled directly instead.
+        self.framework.observe(self.on.install, self._reconcile)
+        self.framework.observe(self.on.upgrade_charm, self._reconcile)
+        self.framework.observe(self.on.start, self._reconcile)
+        self.framework.observe(self.on.config_changed, self._reconcile)
+        self.framework.observe(self.on.update_status, self._reconcile)
+        self.framework.observe(self.on.stop, self._on_stop)
+        self.framework.observe(self.on.remove, self._on_remove)
 
-        This method contains all the logic needed to reconcile the charm state.
-        It is idempotent and can be called from any event handler.
+    def _reconcile(self, _: ops.EventBase) -> None:
+        """Reconcile the whole Zeek state on this unit.
 
-        Learn more about interacting with Pebble at
-        https://documentation.ubuntu.com/juju/3.6/reference/pebble/
+        Interface resolution, installation, configuration rendering and
+        service supervision are all idempotent and are evaluated on every
+        event that can change them.
+
+        Args:
+            _: Event that triggered reconciliation.
         """
-        # Validate configuration
-        log_level = str(self.model.config["log-level"]).lower()
-        if log_level not in VALID_LOG_LEVELS:
-            self.unit.status = ops.BlockedStatus(f"invalid log level: '{log_level}'")
+        try:
+            if self._workload.installed_version() is None:
+                self.unit.status = ops.MaintenanceStatus("installing Zeek")
+            state = CharmState.from_charm(self)
+            self._workload.install()
+            if version := self._workload.version():
+                self.unit.set_workload_version(version)
+            self._workload.apply_config(state.monitored_interfaces)
+        except ZeekRollbackError:
+            logger.exception("New Zeek config failed; previous config restored")
+            self.unit.status = ops.BlockedStatus(
+                "new Zeek config failed to start; running previous config"
+            )
+            return
+        except ZeekError as exc:
+            logger.exception("Failed to reconcile Zeek: %s", exc)
+            self.unit.status = ops.BlockedStatus("failed to reconcile Zeek; see logs")
             return
 
-        # Get container
-        container = self.unit.get_container("httpbin")
-        if not container.can_connect():
-            self.unit.status = ops.WaitingStatus("waiting for Pebble API")
+        try:
+            failed = self._workload.failed_services()
+        except ZeekError:
+            logger.exception("Failed to inspect Zeek services")
+            self.unit.status = ops.BlockedStatus("failed to inspect Zeek services; see logs")
             return
-
-        # Configure and ensure workload is running
-        container.add_layer("httpbin", self._pebble_layer, combine=True)
-        container.replan()
-
-        logger.debug("Workload reconciled with log level: %s", log_level)
-        # Learn more about statuses in the SDK docs:
-        # https://documentation.ubuntu.com/juju/latest/reference/status/index.html
+        if failed:
+            logger.error("Failed Zeek services: %s", ", ".join(failed))
+            self.unit.status = ops.BlockedStatus("Zeek services failed; see logs")
+            return
         self.unit.status = ops.ActiveStatus()
 
-    def _on_httpbin_pebble_ready(self, _: ops.PebbleReadyEvent) -> None:
-        """Handle httpbin pebble ready event."""
-        self.reconcile()
+    def _on_stop(self, _: ops.StopEvent) -> None:
+        """Stop Zeek when the subordinate unit is stopped.
 
-    def _on_config_changed(self, _: ops.ConfigChangedEvent) -> None:
-        """Handle changed configuration."""
-        self.reconcile()
+        Args:
+            _: Stop event.
+        """
+        try:
+            self._workload.stop()
+        except ZeekError:
+            logger.exception("Failed to stop Zeek while stopping the unit")
 
-    @property
-    def _pebble_layer(self) -> pebble.LayerDict:
-        """Return a dictionary representing a Pebble layer."""
-        return {
-            "summary": "httpbin layer",
-            "description": "pebble config layer for httpbin",
-            "services": {
-                "httpbin": {
-                    "override": "replace",
-                    "summary": "httpbin",
-                    "command": "gunicorn -b 0.0.0.0:80 httpbin:app -k gevent",
-                    "startup": "enabled",
-                    "environment": {
-                        "GUNICORN_CMD_ARGS": f"--log-level {self.model.config['log-level']}"
-                    },
-                }
-            },
-        }
+    def _on_remove(self, _: ops.RemoveEvent) -> None:
+        """Remove the systemd generator link and stop Zeek.
+
+        Args:
+            _: Remove event.
+        """
+        self.unit.status = ops.MaintenanceStatus("removing Zeek")
+        self._workload.remove()
 
 
 if __name__ == "__main__":  # pragma: nocover
-    ops.main(Charm)
+    ops.main(ZeekCharm)

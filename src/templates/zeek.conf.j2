@@ -1,0 +1,14 @@
+[zeek]
+manager = 1
+loggers = 1
+proxies = 1
+metrics_port = {{ metrics_port }}
+address = 127.0.0.1
+
+{% for interface in monitored_interfaces %}
+[interface {{ interface.section }}]
+interface = af_packet::{{ interface.name }}
+workers = 1
+worker_args = AF_Packet::fanout_id={{ interface.fanout_id }}
+
+{% endfor %}
