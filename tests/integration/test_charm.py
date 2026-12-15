@@ -111,10 +111,11 @@ def test_explicit_interface_configuration(juju: jubilant.Juju, deployment: list[
     assert: The interface gets its own zeek.conf section.
     """
     unit = deployment[0]
-    interface = juju.exec(
-        "sh -c \"ip -o link show | awk -F': ' '$2 != \\\"lo\\\" {print $2; exit}'\"",
-        unit=unit,
-    ).stdout.strip()
+    links = juju.exec("ip -o link show", unit=unit).stdout.splitlines()
+    interface = next(
+        (line.split(": ", 2)[1] for line in links if line.split(": ", 2)[1] != "lo"),
+        "",
+    )
     assert interface, "Could not determine a non-loopback interface"
 
     juju.config(ZEEK_APP, {"monitored-interfaces": interface})
