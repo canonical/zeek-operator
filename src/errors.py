@@ -16,7 +16,3 @@ class ZeekInstallError(ZeekError):
 
 class ZeekConfigurationError(ZeekError):
     """Raised when the Zeek configuration cannot be applied."""
-
-
-class ZeekRollbackError(ZeekConfigurationError):
-    """Raised when a new config failed but the previous one was restored."""

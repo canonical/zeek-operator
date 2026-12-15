@@ -18,7 +18,6 @@ import platform
 import pwd
 import subprocess  # nosec B404 - host tools
 import tempfile
-from dataclasses import dataclass
 from pathlib import Path
 
 from charmlibs import apt, systemd
@@ -51,19 +50,10 @@ from errors import (
     ZeekConfigurationError,
     ZeekError,
     ZeekInstallError,
-    ZeekRollbackError,
 )
 from helpers import _run, render_zeek_config
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True)
-class ConfigChange:
-    """Configuration replaced by an apply operation."""
-
-    previous: str | None
-    desired: str
 
 
 class ZeekWorkload:
@@ -264,15 +254,11 @@ class ZeekWorkload:
             return None
         return str(package.version)
 
-    def _commit_config(self, content: str) -> bool:
-        """Stop the target if loaded, replace zeek.conf atomically, then return
-        whether the target was loaded.
+    def _commit_config(self, content: str) -> None:
+        """Stop the target if loaded and replace ``zeek.conf`` atomically.
 
         Args:
             content: Configuration content to commit.
-
-        Returns:
-            ``True`` when the target was loaded before the stop.
 
         Raises:
             ZeekConfigurationError: If the file cannot be staged, the target
@@ -299,7 +285,6 @@ class ZeekWorkload:
                 except ZeekError:
                     logger.exception("Failed to restart Zeek with the previous configuration")
             raise ZeekConfigurationError(f"failed to write {ZEEK_CONFIG_FILE}: {exc}") from exc
-        return was_loaded
 
     def _read_config(self) -> str | None:
         """Read the live ``zeek.conf``.
@@ -318,68 +303,45 @@ class ZeekWorkload:
             raise ZeekConfigurationError(f"failed to read {ZEEK_CONFIG_FILE}: {exc}") from exc
 
     @staticmethod
-    def _plan_config(interfaces: list[str], current: str | None) -> ConfigChange | None:
-        """Render the desired config and return the change, if any.
+    def _plan_config(interfaces: list[str], current: str | None) -> str | None:
+        """Render the desired config and return it when it differs.
 
         Args:
             interfaces: Interfaces to monitor.
             current: Current ``zeek.conf`` content, or ``None`` if absent.
 
         Returns:
-            The pending change, or ``None`` when the config already matches.
+            The desired config, or ``None`` when the config already matches.
         """
         desired = render_zeek_config(interfaces)
         if desired == current:
             return None
-        return ConfigChange(previous=current, desired=desired)
+        return desired
 
-    def _rollback(self, change: ConfigChange) -> bool:
-        """Best-effort restore of the config replaced by ``apply_config``.
-
-        Returns:
-            ``True`` when the previous config was restored and started.
-        """
-        if change.previous is None:
-            logger.warning("Cannot restore previous zeek.conf: none existed")
-            return False
-        try:
-            self._commit_config(change.previous)
-        except ZeekError:
-            logger.exception("Failed to restore the previous zeek.conf")
-            return False
-        try:
-            self.start()
-        except ZeekError:
-            logger.exception("Failed to restart Zeek with the previous configuration")
-            return False
-        return True
-
-    def apply_config(self, interfaces: list[str]) -> None:
+    def apply_config(self, interfaces: list[str]) -> bool:
         """Apply and start the requested configuration.
 
-        If startup fails after a changed config was committed, restore the
-        previous config and restart it best-effort before re-raising. A config
-        that validates but cannot start is retried on the next reconcile, with
-        the previous config running in the meantime.
+        A candidate that validates but fails to start or leaves a worker
+        unhealthy is kept live and the unit is blocked; there is no rollback to
+        a previous configuration. The next reconcile retries the same config
+        unless the desired interfaces change.
 
         Args:
             interfaces: Interfaces to monitor.
 
+        Returns:
+            ``True`` when the config changed and was started.
+
         Raises:
             ZeekConfigurationError: If configuration or startup fails.
         """
-        change = self._plan_config(interfaces, self._read_config())
-        if change is not None:
-            self._validate_config(change.desired)
-            self._commit_config(change.desired)
-        try:
-            self.start()
-        except ZeekError as exc:
-            if change is not None and self._rollback(change):
-                raise ZeekRollbackError(
-                    "new configuration failed to start; previous configuration restored"
-                ) from exc
-            raise
+        desired = self._plan_config(interfaces, self._read_config())
+        if desired is None:
+            return False
+        self._validate_config(desired)
+        self._commit_config(desired)
+        self.start()
+        return True
 
     def start(self) -> None:
         """Ensure ``zeek.target`` and its wanted units are running.

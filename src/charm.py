@@ -10,7 +10,7 @@ import typing
 
 import ops
 
-from errors import ZeekError, ZeekRollbackError
+from errors import ZeekError
 from state import CharmState
 from zeek import ZeekWorkload
 
@@ -58,29 +58,37 @@ class ZeekCharm(ops.CharmBase):
             self._workload.install()
             if version := self._workload.version():
                 self.unit.set_workload_version(version)
-            self._workload.apply_config(state.monitored_interfaces)
-        except ZeekRollbackError:
-            logger.exception("New Zeek config failed; previous config restored")
-            self.unit.status = ops.BlockedStatus(
-                "new Zeek config failed to start; running previous config"
-            )
-            return
+            changed = self._workload.apply_config(state.monitored_interfaces)
+            if not changed:
+                if self._block_if_services_failed():
+                    return
+                self._workload.start()
         except ZeekError as exc:
             logger.exception("Failed to reconcile Zeek: %s", exc)
             self.unit.status = ops.BlockedStatus("failed to reconcile Zeek; see logs")
             return
 
+        if self._block_if_services_failed():
+            return
+        self.unit.status = ops.ActiveStatus()
+
+    def _block_if_services_failed(self) -> bool:
+        """Block the unit when service health cannot be confirmed.
+
+        Returns:
+            ``True`` when the unit was blocked.
+        """
         try:
             failed = self._workload.failed_services()
         except ZeekError:
             logger.exception("Failed to inspect Zeek services")
             self.unit.status = ops.BlockedStatus("failed to inspect Zeek services; see logs")
-            return
+            return True
         if failed:
             logger.error("Failed Zeek services: %s", ", ".join(failed))
             self.unit.status = ops.BlockedStatus("Zeek services failed; see logs")
-            return
-        self.unit.status = ops.ActiveStatus()
+            return True
+        return False
 
     def _on_stop(self, _: ops.StopEvent) -> None:
         """Stop Zeek when the subordinate unit is stopped.

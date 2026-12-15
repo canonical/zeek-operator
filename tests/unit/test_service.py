@@ -80,49 +80,10 @@ def test_apply_config_stages_before_stopping_and_starts(
     monkeypatch.setattr(zeek.ZeekWorkload, "start", lambda _self: calls.append("start"))
 
     workload = zeek.ZeekWorkload()
-    workload.apply_config(["eth0"])
+    assert workload.apply_config(["eth0"]) is True
     assert config_file.read_text() == helpers.render_zeek_config(["eth0"])
     assert calls == ["validate", "stop", "start"]
 
     calls.clear()
-    workload.apply_config(["eth0"])
-    assert calls == ["start"]
-
-
-def test_apply_config_restores_previous_config_when_start_fails(
-    monkeypatch: pytest.MonkeyPatch, config_file: Path
-) -> None:
-    """
-    arrange: A changed config whose first start fails.
-    act: Apply the configuration.
-    assert: The previous config is restored and started before the error.
-    """
-    original = "original config\n"
-    config_file.write_text(original)
-    calls: list[str] = []
-    original_replace = zeek.os.replace
-    start_count = 0
-    monkeypatch.setattr(zeek.ZeekWorkload, "is_loaded", lambda _self: True)
-    monkeypatch.setattr(zeek.ZeekWorkload, "_validate_config", lambda _self, _content: None)
-    monkeypatch.setattr(zeek.systemd, "service_stop", lambda _name: calls.append("stop"))
-
-    def start(_self: zeek.ZeekWorkload) -> None:
-        nonlocal start_count
-        start_count += 1
-        calls.append("start")
-        if start_count == 1:
-            raise zeek.ZeekConfigurationError("start failed")
-
-    monkeypatch.setattr(zeek.ZeekWorkload, "start", start)
-
-    def replace(source: Path, target: Path) -> None:
-        calls.append("replace")
-        original_replace(source, target)
-
-    monkeypatch.setattr(zeek.os, "replace", replace)
-
-    with pytest.raises(zeek.ZeekRollbackError, match="previous configuration restored"):
-        zeek.ZeekWorkload().apply_config(["eth0"])
-
-    assert config_file.read_text() == original
-    assert calls == ["stop", "replace", "start", "stop", "replace", "start"]
+    assert workload.apply_config(["eth0"]) is False
+    assert calls == []
