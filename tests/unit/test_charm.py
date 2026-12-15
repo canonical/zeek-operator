@@ -373,6 +373,7 @@ def test_reconcile_start_failure_raises_service_error(
 
     assert isinstance(exc_info.value.__cause__, ZeekServiceError)
 
+
 def test_remove_failure_is_logged(
     workload: SimpleNamespace,
     caplog: pytest.LogCaptureFixture,
