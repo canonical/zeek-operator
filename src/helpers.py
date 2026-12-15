@@ -72,7 +72,7 @@ def interface_exists(name: str) -> bool:
     """
     try:
         socket.if_nametoindex(name)
-    except OSError:
+    except (OSError, ValueError):
         return False
     return True
 

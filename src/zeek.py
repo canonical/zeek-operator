@@ -479,6 +479,9 @@ class ZeekWorkload:
             parts = line.split()
             if len(parts) < 4:
                 continue
+            if parts[1] in {"bad-setting", "error"}:
+                failed.append(parts[0])
+                continue
             if parts[1] != "loaded":
                 continue
             if (
