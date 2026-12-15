@@ -73,11 +73,7 @@ class ZeekCharm(ops.CharmBase):
         installed = self._workload.installed_version()
         # systemd reset-failed runs before the health check, so capture failures
         # that the recovery start is about to clear.
-        earlier_failures = (
-            self._workload.failed_services(state.monitored_interfaces)
-            if installed is not None
-            else []
-        )
+        earlier_failures = self._workload.failed_services() if installed is not None else []
         if installed is None:
             self.unit.status = ops.MaintenanceStatus("installing Zeek")
         self._workload.install()
