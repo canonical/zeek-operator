@@ -107,7 +107,17 @@ def test_ensure_directories_creates_log_mount(
         commands.append(command)
         return ""
 
+    replacements: list[Path] = []
+    real_replace = os.replace
+
+    def replace(source: str | os.PathLike[str], destination: str | os.PathLike[str]) -> None:
+        replacements.append(Path(destination))
+        if len(replacements) > 1:
+            raise AssertionError("the mount unit should only be written once")
+        real_replace(source, destination)
+
     monkeypatch.setattr(zeek, "_run", run)
+    monkeypatch.setattr(zeek.os, "replace", replace)
     monkeypatch.setattr(zeek.systemd, "daemon_reload", lambda: reloads.append(True))
 
     workload = zeek.ZeekWorkload()
@@ -121,6 +131,7 @@ def test_ensure_directories_creates_log_mount(
     assert f"What={logger_dir}" in content
     assert f"Where={log_dir}" in content
     assert "Options=bind" in content
+    assert replacements == [mount_file]
     assert commands == [
         [zeek.SYSTEMCTL, "enable", "--now", "var-log-zeek.mount"],
         [zeek.SYSTEMCTL, "enable", "--now", "var-log-zeek.mount"],
@@ -588,13 +599,13 @@ def test_install_restores_newer_package_to_pin(
     ]
 
 
-def test_install_stays_stopped_when_apt_install_fails(
+def test_install_restarts_target_when_apt_install_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
     arrange: A loaded target and an apt install that fails after the stop.
     act: Install the pinned upgrade.
-    assert: Zeek stays stopped and the error is raised.
+    assert: The old workload is started again before the error is raised.
     """
     calls: list[str] = []
     _stub_install_dependencies(monkeypatch, "noble")
@@ -613,10 +624,29 @@ def test_install_stays_stopped_when_apt_install_fails(
 
     monkeypatch.setattr(zeek, "_run", fail)
 
-    with pytest.raises(zeek.ZeekInstallError, match="failed to install the zeek-core package"):
+    with pytest.raises(zeek.ZeekInstallError, match="failed to install"):
         zeek.ZeekWorkload().install()
 
-    assert calls == ["stop"]
+    assert calls == ["stop", "start"]
+
+
+def test_install_reports_pinned_package_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    arrange: A host without zeek-core and an apt install that fails.
+    act: Install the workload.
+    assert: The failure is reported as an installation error.
+    """
+    _stub_install_dependencies(monkeypatch, "noble")
+    monkeypatch.setattr(zeek.ZeekWorkload, "installed_version", lambda _self: None)
+    monkeypatch.setattr(zeek.apt, "update", lambda: None)
+
+    def fail(_command: list[str]) -> str:
+        raise zeek.ZeekError("apt failed")
+
+    monkeypatch.setattr(zeek, "_run", fail)
+
+    with pytest.raises(zeek.ZeekInstallError, match="failed to install the zeek-core package"):
+        zeek.ZeekWorkload().install()
 
 
 def test_install_restarts_target_when_wrapper_commit_fails(
@@ -683,3 +713,60 @@ def test_install_replaces_wrapper_without_stopping_unloaded_target(
 
     assert calls == []
     assert wrapper.read_text() == "new wrapper"
+
+
+def test_ensure_directories_reports_mount_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """
+    arrange: Temporary paths and a systemd reload that fails.
+    act: Prepare the Zeek directories.
+    assert: The failure is reported as an install error.
+    """
+    spool_dir = tmp_path / "spool"
+    logger_dir = spool_dir / "logger-1"
+    log_dir = tmp_path / "var-log-zeek"
+    mount_file = tmp_path / "var-log-zeek.mount"
+    monkeypatch.setattr(zeek, "ZEEK_SPOOL_DIR", spool_dir)
+    monkeypatch.setattr(zeek, "ZEEK_LOGGER_DIR", logger_dir)
+    monkeypatch.setattr(zeek, "ZEEK_LOG_DIR", log_dir)
+    monkeypatch.setattr(zeek, "ZEEK_LOG_MOUNT_FILE", mount_file)
+    monkeypatch.setattr(zeek, "ZEEK_LOG_MOUNT_UNIT", "var-log-zeek.mount")
+    monkeypatch.setattr(zeek.pwd, "getpwnam", lambda _name: SimpleNamespace(pw_uid=os.getuid()))
+    monkeypatch.setattr(zeek.grp, "getgrnam", lambda _name: SimpleNamespace(gr_gid=os.getgid()))
+    monkeypatch.setattr(zeek, "_run", lambda _command: "")
+
+    def fail() -> None:
+        raise zeek.systemd.SystemdError("reload failed")
+
+    monkeypatch.setattr(zeek.systemd, "daemon_reload", fail)
+
+    with pytest.raises(zeek.ZeekInstallError, match="failed to prepare"):
+        zeek.ZeekWorkload()._ensure_directories()
+
+
+def test_install_does_not_restart_target_after_apt_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    arrange: A loaded target whose package install times out.
+    act: Install the pinned upgrade.
+    assert: The target is stopped, not restarted while dpkg may still be
+        running, and the timeout is reported as an install error.
+    """
+    calls: list[str] = []
+    _stub_install_dependencies(monkeypatch, "noble")
+    monkeypatch.setattr(zeek.ZeekWorkload, "installed_version", lambda _self: OLDER_NOBLE)
+    monkeypatch.setattr(zeek.ZeekWorkload, "is_loaded", lambda _self: True)
+    monkeypatch.setattr(zeek.systemd, "service_stop", lambda _name: calls.append("stop"))
+    monkeypatch.setattr(zeek.ZeekWorkload, "start", lambda _self: calls.append("start"))
+
+    def timeout(_self: zeek.ZeekWorkload, _version: str) -> None:
+        raise zeek.ZeekCommandTimeoutError("timed out")
+
+    monkeypatch.setattr(zeek.ZeekWorkload, "_install_package", timeout)
+
+    with pytest.raises(zeek.ZeekInstallError, match="timed out"):
+        zeek.ZeekWorkload().install()
+
+    assert calls == ["stop"]

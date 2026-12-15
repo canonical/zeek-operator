@@ -675,3 +675,42 @@ def test_metrics_endpoints_use_sequential_ports_and_safe_names() -> None:
     assert target("zeek_proxy") == "localhost:9993"
     assert target("zeek_worker_eth0_100") == "localhost:9994"
     assert target("zeek_worker_eth1") == "localhost:9995"
+
+
+def test_remove_warns_when_mount_disable_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    config_file: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """
+    arrange: A deployed unit whose mount unit cannot be stopped.
+    act: Remove the workload.
+    assert: The failure is logged and the remaining files are still deleted.
+    """
+    wrapper = tmp_path / "zeek-systemd-generator"
+    wrapper.write_text("wrapper")
+    config_file.write_text("config")
+    pin_file = tmp_path / "zeek-charm.pref"
+    pin_file.write_text("pin")
+    mount_file = tmp_path / "var-log-zeek.mount"
+    mount_file.write_text("mount")
+    monkeypatch.setattr(zeek, "ZEEK_SYSTEMD_GENERATOR_WRAPPER", wrapper)
+    monkeypatch.setattr(zeek, "APT_PREFERENCES_FILE", pin_file)
+    monkeypatch.setattr(zeek, "ZEEK_LOG_MOUNT_FILE", mount_file)
+    monkeypatch.setattr(zeek.ZeekWorkload, "stop", lambda _self: None)
+
+    def fail(_command: list[str]) -> str:
+        raise zeek.ZeekError("disable failed")
+
+    monkeypatch.setattr(zeek, "_run", fail)
+    monkeypatch.setattr(zeek.systemd, "daemon_reload", lambda: None)
+
+    with caplog.at_level(logging.WARNING):
+        zeek.ZeekWorkload().remove()
+
+    assert "Failed to stop var-log-zeek.mount" in caplog.text
+    assert not wrapper.exists()
+    assert not config_file.exists()
+    assert not pin_file.exists()
+    assert not mount_file.exists()
