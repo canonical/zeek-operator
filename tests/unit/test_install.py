@@ -119,30 +119,3 @@ def test_install_stops_target_before_upgrade(
     zeek.ZeekWorkload().install()
 
     assert calls == expected
-
-
-def test_install_does_not_restart_target_after_apt_timeout(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """
-    arrange: A loaded target whose package install times out.
-    act: Install the pinned upgrade.
-    assert: The target is stopped, not restarted while dpkg may still be
-        running, and the timeout is reported as an install error.
-    """
-    calls: list[str] = []
-    _stub_install_dependencies(monkeypatch, "noble")
-    monkeypatch.setattr(zeek.ZeekWorkload, "installed_version", lambda _self: OLDER_NOBLE)
-    monkeypatch.setattr(zeek.ZeekWorkload, "is_loaded", lambda _self: True)
-    monkeypatch.setattr(zeek.systemd, "service_stop", lambda _name: calls.append("stop"))
-    monkeypatch.setattr(zeek.ZeekWorkload, "start", lambda _self: calls.append("start"))
-
-    def timeout(_self: zeek.ZeekWorkload, _version: str) -> None:
-        raise zeek.ZeekCommandTimeoutError("timed out")
-
-    monkeypatch.setattr(zeek.ZeekWorkload, "_install_package", timeout)
-
-    with pytest.raises(zeek.ZeekInstallError, match="timed out"):
-        zeek.ZeekWorkload().install()
-
-    assert calls == ["stop"]

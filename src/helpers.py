@@ -22,7 +22,7 @@ from constants import (
     UNSAFE_NAME_CHAR_RE,
     ZEEK_METRICS_BASE_PORT,
 )
-from errors import ZeekCommandTimeoutError, ZeekError
+from errors import ZeekError
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +50,7 @@ def _run(command: list[str]) -> str:
     except FileNotFoundError as exc:
         raise ZeekError(f"required executable not found: {command[0]}") from exc
     except subprocess.TimeoutExpired as exc:
-        raise ZeekCommandTimeoutError(f"command timed out: {' '.join(command)}") from exc
+        raise ZeekError(f"command timed out: {' '.join(command)}") from exc
     except subprocess.CalledProcessError as exc:
         detail = (exc.stderr or exc.stdout or "").strip()
         raise ZeekError(f"command failed: {' '.join(command)}: {detail}") from exc

@@ -47,7 +47,6 @@ from constants import (
     ZEEK_USER,
 )
 from errors import (
-    ZeekCommandTimeoutError,
     ZeekError,
     ZeekInstallError,
     ZeekServiceError,
@@ -164,24 +163,20 @@ class ZeekWorkload:
         Args:
             pinned_version: Exact package version to install.
 
+        On failure the target stays stopped; the retried hook installs and
+        starts it again.
+
         Raises:
             ZeekInstallError: If apt cannot install the package.
         """
-        was_loaded = self._stop_target_for(
+        self._stop_target_for(
             "before package replacement",
             only_if_loaded=True,
             error=ZeekInstallError,
         )
         try:
             self._install_package(pinned_version)
-        except ZeekCommandTimeoutError as exc:
-            raise ZeekInstallError(
-                f"timed out installing the {ZEEK_PACKAGE} package at {pinned_version}; "
-                "the package transaction may still be running"
-            ) from exc
         except ZeekError as exc:
-            if was_loaded:
-                self._restart_previous_target()
             raise ZeekInstallError(
                 f"failed to install the {ZEEK_PACKAGE} package at {pinned_version}: {exc}"
             ) from exc

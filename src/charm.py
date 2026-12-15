@@ -59,30 +59,24 @@ class ZeekCharm(ops.CharmBase):
             self.unit.status = ops.BlockedStatus(str(exc))
             return
 
-        installed = self._workload.installed_version()
-        # systemd reset-failed runs before the health check, so capture failures
-        # that the recovery start is about to clear.
-        earlier_failures = self._workload.failed_services() if installed is not None else []
-        if installed is None:
+        if self._workload.installed_version() is None:
             self.unit.status = ops.MaintenanceStatus("installing Zeek")
         self._workload.install()
         if version := self._workload.version():
             self.unit.set_workload_version(version)
+        earlier_failures: list[str] = []
         if not self._workload.apply_config(state.monitored_interfaces):
-            # Start even when the last health check failed so systemd
-            # reset-failed runs again and the next event can recover.
+            # start() runs reset-failed, so remember failures it is about to
+            # clear. A changed config has no previous workers to report.
+            earlier_failures = self._workload.failed_services()
             self._workload.start()
 
-        current_failures = self._workload.failed_services(state.monitored_interfaces)
-        failures = sorted(set(earlier_failures) | set(current_failures))
+        failures = sorted(
+            set(earlier_failures) | set(self._workload.failed_services(state.monitored_interfaces))
+        )
         if failures:
             logger.error("Failed Zeek services: %s", ", ".join(failures))
-            names = ", ".join(failures[:3])
-            if len(failures) > 3:
-                names += f" (+{len(failures) - 3} more)"
-            self.unit.status = ops.BlockedStatus(
-                f"Zeek services failed: {names}; check monitored-interfaces"
-            )
+            self.unit.status = ops.BlockedStatus(_failed_services_message(failures))
             return
         self.unit.status = ops.ActiveStatus()
 
@@ -109,6 +103,14 @@ class ZeekCharm(ops.CharmBase):
         """
         self.unit.status = ops.MaintenanceStatus("removing Zeek")
         self._workload.remove()
+
+
+def _failed_services_message(failures: list[str]) -> str:
+    """Return a short status message that names the failed services."""
+    names = ", ".join(failures[:3])
+    if len(failures) > 3:
+        names += f" (+{len(failures) - 3} more)"
+    return f"Zeek services failed: {names}; check monitored-interfaces"
 
 
 if __name__ == "__main__":  # pragma: nocover
