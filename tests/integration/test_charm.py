@@ -12,15 +12,14 @@ import jubilant
 import pytest
 import yaml
 
-pytest.skip(
-    "Integration coverage for the subordinate charm lands in a follow-up PR.",
-    allow_module_level=True,
+pytestmark = pytest.mark.skip(
+    reason="Integration coverage for the subordinate charm lands in a follow-up PR."
 )
 
 logger = logging.getLogger(__name__)
 
 CHARMCRAFT = yaml.safe_load(Path("./charmcraft.yaml").read_text())
-RESOURCES = {name: val["upstream-source"] for name, val in CHARMCRAFT["resources"].items()}
+RESOURCES = {name: val["upstream-source"] for name, val in CHARMCRAFT.get("resources", {}).items()}
 
 
 @pytest.mark.abort_on_fail
