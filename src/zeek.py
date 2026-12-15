@@ -47,9 +47,9 @@ from constants import (
     ZEEK_USER,
 )
 from errors import (
-    ZeekConfigurationError,
     ZeekError,
     ZeekInstallError,
+    ZeekServiceError,
 )
 from helpers import _run, render_zeek_config
 
@@ -271,7 +271,7 @@ class ZeekWorkload:
             content: Configuration content to commit.
 
         Raises:
-            ZeekConfigurationError: If the file cannot be staged, the target
+            ZeekServiceError: If the file cannot be staged, the target
                 cannot be stopped, or the file cannot be replaced.
         """
         temporary = self._stage_config(content)
@@ -279,9 +279,9 @@ class ZeekWorkload:
             was_loaded = self._stop_target_for(
                 "before applying the configuration",
                 only_if_loaded=True,
-                error=ZeekConfigurationError,
+                error=ZeekServiceError,
             )
-        except ZeekConfigurationError:
+        except ZeekServiceError:
             self._discard_staged_config(temporary)
             raise
 
@@ -294,7 +294,7 @@ class ZeekWorkload:
                     self.start()
                 except ZeekError:
                     logger.exception("Failed to restart Zeek with the previous configuration")
-            raise ZeekConfigurationError(f"failed to write {ZEEK_CONFIG_FILE}: {exc}") from exc
+            raise ZeekServiceError(f"failed to write {ZEEK_CONFIG_FILE}: {exc}") from exc
 
     def _read_config(self) -> str | None:
         """Read the live ``zeek.conf``.
@@ -303,14 +303,14 @@ class ZeekWorkload:
             The file content, or ``None`` when it does not exist.
 
         Raises:
-            ZeekConfigurationError: If the file cannot be read.
+            ZeekServiceError: If the file cannot be read.
         """
         try:
             return ZEEK_CONFIG_FILE.read_text(encoding="utf-8")
         except FileNotFoundError:
             return None
         except (OSError, UnicodeDecodeError) as exc:
-            raise ZeekConfigurationError(f"failed to read {ZEEK_CONFIG_FILE}: {exc}") from exc
+            raise ZeekServiceError(f"failed to read {ZEEK_CONFIG_FILE}: {exc}") from exc
 
     @staticmethod
     def _plan_config(interfaces: list[str], current: str | None) -> str | None:
@@ -331,10 +331,12 @@ class ZeekWorkload:
     def apply_config(self, interfaces: list[str]) -> bool:
         """Apply and start the requested configuration.
 
-        A candidate that validates but fails to start or leaves a worker
-        unhealthy is kept live and the unit is blocked; there is no rollback to
-        a previous configuration. The next reconcile retries ``start`` while
-        no services are failed, unless the desired interfaces change.
+        A candidate that validates but fails to start is kept live; there is
+        no rollback to a previous configuration. The start failure fails the
+        hook so Juju retries the reconciliation. A candidate that starts but
+        leaves a worker unhealthy is also kept live; the charm blocks the unit
+        and the next reconciliation retries ``start`` unless the desired
+        interfaces change.
 
         Args:
             interfaces: Interfaces to monitor.
@@ -343,7 +345,7 @@ class ZeekWorkload:
             ``True`` when the config changed and was started.
 
         Raises:
-            ZeekConfigurationError: If configuration or startup fails.
+            ZeekServiceError: If configuration or startup fails.
         """
         desired = self._plan_config(interfaces, self._read_config())
         if desired is None:
@@ -360,7 +362,7 @@ class ZeekWorkload:
         upgrade or a hook that failed after stopping Zeek is recovered.
 
         Raises:
-            ZeekConfigurationError: If systemd cannot start the target.
+            ZeekServiceError: If systemd cannot start the target.
         """
         try:
             running = systemd.service_running(ZEEK_TARGET)
@@ -373,7 +375,7 @@ class ZeekWorkload:
             try:
                 systemd.daemon_reload()
             except systemd.SystemdError as exc:
-                raise ZeekConfigurationError(
+                raise ZeekServiceError(
                     f"failed to reload systemd for {ZEEK_TARGET}: {exc}"
                 ) from exc
 
@@ -381,7 +383,7 @@ class ZeekWorkload:
         try:
             systemd.service_start(ZEEK_TARGET)
         except systemd.SystemdError as exc:
-            raise ZeekConfigurationError(f"failed to start {ZEEK_TARGET}: {exc}") from exc
+            raise ZeekServiceError(f"failed to start {ZEEK_TARGET}: {exc}") from exc
 
     def is_loaded(self) -> bool:
         """Return whether systemd has a loaded ``zeek.target`` unit.
@@ -425,7 +427,7 @@ class ZeekWorkload:
             Path to the staged temporary file.
 
         Raises:
-            ZeekConfigurationError: If the file cannot be written.
+            ZeekServiceError: If the file cannot be written.
         """
         temporary: Path | None = None
         try:
@@ -440,7 +442,7 @@ class ZeekWorkload:
                     temporary.unlink(missing_ok=True)
                 except OSError:
                     logger.warning("Failed to remove staged config %s", temporary)
-            raise ZeekConfigurationError(f"failed to write {ZEEK_CONFIG_FILE}: {exc}") from exc
+            raise ZeekServiceError(f"failed to write {ZEEK_CONFIG_FILE}: {exc}") from exc
 
     def _discard_staged_config(self, path: Path) -> None:
         """Remove a staged config file after a failed apply."""
@@ -460,19 +462,22 @@ class ZeekWorkload:
             Failed ``zeek-*.service`` unit names, or an empty list.
 
         Raises:
-            ZeekError: If systemd cannot be queried.
+            ZeekServiceError: If systemd cannot be queried.
         """
-        output = _run(
-            [
-                SYSTEMCTL,
-                "list-units",
-                "--all",
-                "--plain",
-                "--no-legend",
-                "--no-pager",
-                "zeek-*.service",
-            ]
-        )
+        try:
+            output = _run(
+                [
+                    SYSTEMCTL,
+                    "list-units",
+                    "--all",
+                    "--plain",
+                    "--no-legend",
+                    "--no-pager",
+                    "zeek-*.service",
+                ]
+            )
+        except ZeekError as exc:
+            raise ZeekServiceError(f"failed to query Zeek services: {exc}") from exc
 
         failed = []
         for line in output.splitlines():
@@ -708,14 +713,14 @@ class ZeekWorkload:
         target starts.
 
         Raises:
-            ZeekConfigurationError: If the log directory cannot be prepared.
+            ZeekInstallError: If the log directory cannot be prepared.
         """
         try:
             ZEEK_SPOOL_DIR.mkdir(parents=True, exist_ok=True)
             # Zeek needs execute permission to traverse the root-owned spool.
             os.chmod(ZEEK_SPOOL_DIR, 0o755)  # noqa: S103  # nosec B103
         except OSError as exc:
-            raise ZeekConfigurationError(f"failed to prepare Zeek directories: {exc}") from exc
+            raise ZeekInstallError(f"failed to prepare Zeek directories: {exc}") from exc
 
         try:
             if ZEEK_LOG_DIR.is_symlink():
@@ -724,13 +729,13 @@ class ZeekWorkload:
                 ZEEK_LOG_DIR.unlink()
             elif ZEEK_LOG_DIR.exists():
                 if any(ZEEK_LOG_DIR.iterdir()):
-                    raise ZeekConfigurationError(
+                    raise ZeekInstallError(
                         f"{ZEEK_LOG_DIR} already exists and is not empty; refusing to replace it"
                     )
                 ZEEK_LOG_DIR.rmdir()
             ZEEK_LOG_DIR.symlink_to(ZEEK_LOGGER_DIR, target_is_directory=True)
         except OSError as exc:
-            raise ZeekConfigurationError(f"failed to prepare {ZEEK_LOG_DIR}: {exc}") from exc
+            raise ZeekInstallError(f"failed to prepare {ZEEK_LOG_DIR}: {exc}") from exc
 
     def _validate_config(self, content: str) -> None:
         """Validate ``zeek.conf`` with the upstream systemd generator.
@@ -743,7 +748,7 @@ class ZeekWorkload:
             content: Rendered ``zeek.conf`` content.
 
         Raises:
-            ZeekConfigurationError: If the generator rejects the configuration
+            ZeekServiceError: If the generator rejects the configuration
                 or the candidate file cannot be written.
         """
         try:
@@ -759,6 +764,6 @@ class ZeekWorkload:
                     ]
                 )
         except ZeekError as exc:
-            raise ZeekConfigurationError(f"invalid zeek.conf: {exc}") from exc
+            raise ZeekServiceError(f"invalid zeek.conf: {exc}") from exc
         except OSError as exc:
-            raise ZeekConfigurationError(f"failed to validate zeek.conf: {exc}") from exc
+            raise ZeekServiceError(f"failed to validate zeek.conf: {exc}") from exc

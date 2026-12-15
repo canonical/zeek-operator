@@ -8,7 +8,7 @@ from __future__ import annotations
 import ops
 from pydantic.dataclasses import dataclass
 
-from errors import ZeekConfigurationError
+from errors import ZeekInvalidConfigError
 from helpers import discover_interfaces, interface_exists, is_excluded_interface
 
 
@@ -62,14 +62,14 @@ class CharmState:
             The interfaces to monitor.
 
         Raises:
-            ZeekConfigurationError: If a configured interface does not exist, or
+            ZeekInvalidConfigError: If a configured interface does not exist, or
                 if automatic discovery finds no monitorable interface.
         """
         explicit = cls.parse_interfaces(config_value)
         if explicit:
             missing = [name for name in explicit if not interface_exists(name)]
             if missing:
-                raise ZeekConfigurationError(
+                raise ZeekInvalidConfigError(
                     "network interface(s) not found on this unit: " + ", ".join(missing)
                 )
             return explicit
@@ -80,7 +80,7 @@ class CharmState:
         discovered = discover_interfaces()
         selected = sorted(name for name in discovered if not is_excluded_interface(name))
         if not selected:
-            raise ZeekConfigurationError("no monitorable network interfaces found on this unit")
+            raise ZeekInvalidConfigError("no monitorable network interfaces found on this unit")
         return selected
 
     @classmethod
@@ -94,7 +94,7 @@ class CharmState:
             The validated charm state.
 
         Raises:
-            ZeekConfigurationError: If the configured interfaces are invalid or
+            ZeekInvalidConfigError: If the configured interfaces are invalid or
                 no monitorable interface can be found.
         """
         config_value = str(charm.model.config.get("monitored-interfaces", ""))

@@ -10,12 +10,20 @@ import typing
 
 import ops
 
-from errors import ZeekError
+from errors import ZeekError, ZeekInvalidConfigError
 from state import CharmState
 from zeek import ZeekWorkload
 
 # Log messages can be retrieved using juju debug-log
 logger = logging.getLogger(__name__)
+
+
+def _failed_services_message(failed: list[str]) -> str:
+    """Build a status message that names the failed services."""
+    message = f"Zeek services failed: {', '.join(failed)}; check monitored-interfaces"
+    if len(message) > 200:
+        message = f"{message[:197]}..."
+    return message
 
 
 class ZeekCharm(ops.CharmBase):
@@ -44,51 +52,37 @@ class ZeekCharm(ops.CharmBase):
     def _reconcile(self, _: ops.EventBase) -> None:
         """Reconcile the whole Zeek state on this unit.
 
-        Interface resolution, installation, configuration rendering and
-        service supervision are all idempotent and are evaluated on every
-        event that can change them.
+        Invalid configuration blocks the unit. Workload preparation,
+        configuration management and systemd failures propagate so Juju reports
+        the unit in error and retries the hook. Failed services block the unit
+        but keep it responsive to configuration changes.
 
         Args:
             _: Event that triggered reconciliation.
         """
         try:
-            if self._workload.installed_version() is None:
-                self.unit.status = ops.MaintenanceStatus("installing Zeek")
             state = CharmState.from_charm(self)
-            stopped = self._workload.install()
-            if version := self._workload.version():
-                self.unit.set_workload_version(version)
-            changed = self._workload.apply_config(state.monitored_interfaces)
-            if not changed:
-                if not stopped and self._block_if_services_failed():
-                    return
-                self._workload.start()
-        except ZeekError as exc:
-            logger.exception("Failed to reconcile Zeek: %s", exc)
-            self.unit.status = ops.BlockedStatus("failed to reconcile Zeek; see logs")
+        except ZeekInvalidConfigError as exc:
+            logger.warning("Invalid Zeek configuration: %s", exc)
+            self.unit.status = ops.BlockedStatus(str(exc))
             return
 
-        if self._block_if_services_failed():
-            return
-        self.unit.status = ops.ActiveStatus()
+        if self._workload.installed_version() is None:
+            self.unit.status = ops.MaintenanceStatus("installing Zeek")
+        self._workload.install()
+        if version := self._workload.version():
+            self.unit.set_workload_version(version)
+        if not self._workload.apply_config(state.monitored_interfaces):
+            # Start even when the last health check failed so systemd
+            # reset-failed runs again and the next event can recover.
+            self._workload.start()
 
-    def _block_if_services_failed(self) -> bool:
-        """Block the unit when service health cannot be confirmed.
-
-        Returns:
-            ``True`` when the unit was blocked.
-        """
-        try:
-            failed = self._workload.failed_services()
-        except ZeekError:
-            logger.exception("Failed to inspect Zeek services")
-            self.unit.status = ops.BlockedStatus("failed to inspect Zeek services; see logs")
-            return True
+        failed = self._workload.failed_services()
         if failed:
             logger.error("Failed Zeek services: %s", ", ".join(failed))
-            self.unit.status = ops.BlockedStatus("Zeek services failed; see logs")
-            return True
-        return False
+            self.unit.status = ops.BlockedStatus(_failed_services_message(failed))
+            return
+        self.unit.status = ops.ActiveStatus()
 
     def _on_stop(self, _: ops.StopEvent) -> None:
         """Stop Zeek when the subordinate unit is stopped.
@@ -104,11 +98,17 @@ class ZeekCharm(ops.CharmBase):
     def _on_remove(self, _: ops.RemoveEvent) -> None:
         """Remove the systemd generator link and stop Zeek.
 
+        Cleanup is best effort so a failure does not leave the unit stuck
+        removing.
+
         Args:
             _: Remove event.
         """
         self.unit.status = ops.MaintenanceStatus("removing Zeek")
-        self._workload.remove()
+        try:
+            self._workload.remove()
+        except ZeekError:
+            logger.exception("Failed to remove Zeek while removing the unit")
 
 
 if __name__ == "__main__":  # pragma: nocover
