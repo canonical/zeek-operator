@@ -572,3 +572,21 @@ def test_apply_config_keeps_new_config_when_loaded_target_start_fails(
 
     assert config_file.read_text() == helpers.render_zeek_config(["eth0"])
     assert calls == ["stop"]
+
+
+def test_failed_services_flags_bad_setting_and_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    arrange: systemd units in bad-setting and error load states.
+    act: Check for failed services.
+    assert: Both units are reported as failed.
+    """
+    output = (
+        "zeek-worker-eth0@1.service bad-setting failed failed Worker\n"
+        "zeek-worker-eth1@1.service error failed failed Worker\n"
+    )
+    monkeypatch.setattr(zeek, "_run", lambda _command: output)
+
+    assert zeek.ZeekWorkload().failed_services() == [
+        "zeek-worker-eth0@1.service",
+        "zeek-worker-eth1@1.service",
+    ]

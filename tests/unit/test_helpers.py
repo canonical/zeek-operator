@@ -160,3 +160,18 @@ def test_section_names_are_safe_unique_and_preserve_interface_names() -> None:
     ]
     for interface in interfaces:
         assert f"interface = af_packet::{interface}" in rendered
+
+
+def test_interface_exists_handles_value_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    arrange: A kernel lookup that raises ValueError for an invalid name.
+    act: Check whether the interface exists.
+    assert: The name is treated as absent.
+    """
+
+    def fail(_name: str) -> int:
+        raise ValueError("invalid name")
+
+    monkeypatch.setattr(helpers.socket, "if_nametoindex", fail)
+
+    assert helpers.interface_exists("bad/name") is False
