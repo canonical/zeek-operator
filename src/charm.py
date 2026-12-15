@@ -9,10 +9,11 @@ import logging
 import typing
 
 import ops
+from charms.grafana_agent.v0.cos_agent import COSAgentProvider
 
 from errors import ZeekError, ZeekInvalidConfigError
 from state import CharmState
-from zeek import ZeekWorkload
+from zeek import ZeekWorkload, metrics_endpoints
 
 # Log messages can be retrieved using juju debug-log
 logger = logging.getLogger(__name__)
@@ -40,6 +41,14 @@ class ZeekCharm(ops.CharmBase):
         self.framework.observe(self.on.update_status, self._reconcile)
         self.framework.observe(self.on.stop, self._on_stop)
         self.framework.observe(self.on.remove, self._on_remove)
+
+        # COSAgentProvider observes cos-agent relation_joined and
+        # relation_changed itself; no separate charm observers are needed.
+        self._cos_agent = COSAgentProvider(
+            self,
+            scrape_configs=self._scrape_configs,
+            refresh_events=[self.on.config_changed, self.on.update_status, self.on.upgrade_charm],
+        )
 
     def _reconcile(self, _: ops.EventBase) -> None:
         """Reconcile the whole Zeek state on this unit.
@@ -103,6 +112,23 @@ class ZeekCharm(ops.CharmBase):
         """
         self.unit.status = ops.MaintenanceStatus("removing Zeek")
         self._workload.remove()
+
+    def _scrape_configs(self) -> list[dict[str, typing.Any]]:
+        """Build the cos-agent scrape configurations.
+
+        The provider asks for these on relation events and on configuration
+        changes. Re-resolving the selection here keeps the relation data in
+        sync even when the provider handles a relation event before the charm
+        has reconciled.
+
+        Returns:
+            Prometheus scrape configurations for every Zeek process.
+        """
+        try:
+            interfaces = CharmState.from_charm(self).monitored_interfaces
+        except ZeekInvalidConfigError:
+            interfaces = []
+        return metrics_endpoints(interfaces)
 
 
 def _failed_services_message(failures: list[str]) -> str:

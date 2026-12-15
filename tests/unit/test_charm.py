@@ -3,6 +3,7 @@
 
 """Unit tests for the Zeek charm event handling."""
 
+import json
 import logging
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -372,3 +373,42 @@ def test_reconcile_skips_failure_snapshot_for_changed_config(
 
     workload.failed_services.assert_called_once_with(["eth0"])
     assert state_out.unit_status == ops.testing.ActiveStatus()
+
+
+def test_cos_agent_relation_publishes_all_process_endpoints(
+    workload: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    arrange: A cos-agent relation and two monitored interfaces.
+    act: Run the relation-joined hook.
+    assert: The unit databag contains scrape targets for every Zeek process.
+    """
+    context = ops.testing.Context(charm_type=ZeekCharm)
+    monkeypatch.setattr(state.CharmState, "select_interfaces", lambda _value: ["eth0", "eth1"])
+    relation = ops.testing.Relation(endpoint="cos-agent", interface="cos_agent")
+
+    state_out = context.run(
+        context.on.relation_joined(relation),
+        ops.testing.State(
+            config={"monitored-interfaces": "eth0,eth1"},
+            relations={relation},
+        ),
+    )
+
+    relation_out = state_out.get_relation(relation.id)
+    payload = json.loads(relation_out.local_unit_data["config"])
+    targets = sorted(
+        target
+        for job in payload["metrics_scrape_jobs"]
+        for static_config in job["static_configs"]
+        for target in static_config["targets"]
+    )
+
+    assert targets == [
+        "localhost:9991",
+        "localhost:9992",
+        "localhost:9993",
+        "localhost:9994",
+        "localhost:9995",
+    ]
