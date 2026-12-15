@@ -330,6 +330,11 @@ def test_install_is_noop_when_pinned_version_installed(
         lambda _self: PINNED_NOBLE,
     )
     monkeypatch.setattr(zeek.apt, "update", lambda: calls.append("update"))
+    monkeypatch.setattr(
+        zeek.ZeekWorkload,
+        "_install_package",
+        lambda _self, _version: pytest.fail("unexpected package installation"),
+    )
 
     zeek.ZeekWorkload().install()
 
