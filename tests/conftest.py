@@ -27,3 +27,8 @@ def pytest_addoption(parser):
         action="store",
         help="temporarily-created model name",
     )
+    parser.addoption(
+        "--base",
+        action="store",
+        help="ubuntu base for the integration test, e.g. ubuntu@24.04",
+    )

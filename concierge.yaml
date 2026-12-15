@@ -8,8 +8,6 @@ juju:
     automatically-retry-hooks: "false"
 
 providers:
-  microk8s:
+  lxd:
     enable: true
     bootstrap: true
-    addons:
-      - hostpath-storage

@@ -10,6 +10,24 @@ import jubilant
 import pytest
 
 
+@pytest.fixture(scope="session", name="base")
+def base_fixture(request: pytest.FixtureRequest) -> str:
+    """Return the workload base, requiring an explicit choice for reused models."""
+    selected = request.config.getoption("--base")
+    if selected:
+        return selected
+    if request.config.getoption("--use-existing") or request.config.getoption("--model"):
+        raise pytest.UsageError("Select --base when reusing an existing model")
+    return "ubuntu@24.04"
+
+
+@pytest.fixture(scope="module", name="charm")
+def charm_fixture(charm_paths, base: str) -> str:
+    """Select the built charm artifact for the requested base."""
+    paths = charm_paths["zeek-operator"]
+    return paths.path if paths.bases == [None] else paths[base]
+
+
 @pytest.fixture(scope="session", name="juju")
 def juju_fixture(request: pytest.FixtureRequest) -> Generator[jubilant.Juju, None, None]:
     """Pytest fixture that wraps :meth:`jubilant.with_model`."""
