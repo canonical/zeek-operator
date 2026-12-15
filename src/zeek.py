@@ -504,13 +504,17 @@ class ZeekWorkload:
         self._stop_target_for("while stopping", only_if_loaded=True)
 
     def remove(self) -> None:
-        """Stop Zeek and remove the charm-owned generator and config."""
+        """Stop Zeek and remove the charm-owned generator and config.
+
+        Stopping the workload is required; file cleanup is best effort so a
+        transient unlink failure does not keep the unit removing.
+        """
         self.stop()
         for path in (ZEEK_SYSTEMD_GENERATOR_WRAPPER, ZEEK_CONFIG_FILE, APT_PREFERENCES_FILE):
             try:
                 path.unlink(missing_ok=True)
             except OSError as exc:
-                raise ZeekError(f"failed to remove {path}: {exc}") from exc
+                logger.warning("Failed to remove %s: %s", path, exc)
         try:
             systemd.daemon_reload()
         except systemd.SystemdError as exc:

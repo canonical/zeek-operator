@@ -18,9 +18,12 @@ from zeek import ZeekWorkload
 logger = logging.getLogger(__name__)
 
 
-def _failed_services_message(failed: list[str]) -> str:
+def _failed_services_message(failed: list[str], *, restarted: bool) -> str:
     """Build a status message that names the failed services."""
-    message = f"Zeek services failed: {', '.join(failed)}; check monitored-interfaces"
+    state = "failed and were restarted" if restarted else "failed"
+    message = f"Zeek services {state}: {', '.join(failed)}"
+    if not restarted:
+        message += "; check monitored-interfaces"
     if len(message) > 200:
         message = f"{message[:197]}..."
     return message
@@ -67,7 +70,11 @@ class ZeekCharm(ops.CharmBase):
             self.unit.status = ops.BlockedStatus(str(exc))
             return
 
-        if self._workload.installed_version() is None:
+        installed = self._workload.installed_version()
+        # systemd reset-failed runs before the health check, so capture failures
+        # that the recovery start is about to clear.
+        earlier_failures = self._workload.failed_services() if installed is not None else []
+        if installed is None:
             self.unit.status = ops.MaintenanceStatus("installing Zeek")
         self._workload.install()
         if version := self._workload.version():
@@ -77,10 +84,14 @@ class ZeekCharm(ops.CharmBase):
             # reset-failed runs again and the next event can recover.
             self._workload.start()
 
-        failed = self._workload.failed_services()
-        if failed:
-            logger.error("Failed Zeek services: %s", ", ".join(failed))
-            self.unit.status = ops.BlockedStatus(_failed_services_message(failed))
+        current_failures = self._workload.failed_services()
+        failures = sorted(set(earlier_failures) | set(current_failures))
+        if failures:
+            restarted = bool(earlier_failures) and not current_failures
+            logger.error("Failed Zeek services: %s", ", ".join(failures))
+            self.unit.status = ops.BlockedStatus(
+                _failed_services_message(failures, restarted=restarted)
+            )
             return
         self.unit.status = ops.ActiveStatus()
 
@@ -98,17 +109,15 @@ class ZeekCharm(ops.CharmBase):
     def _on_remove(self, _: ops.RemoveEvent) -> None:
         """Remove the systemd generator link and stop Zeek.
 
-        Cleanup is best effort so a failure does not leave the unit stuck
-        removing.
+        A stop failure fails the hook so Juju retries the removal instead of
+        discarding a unit that still has Zeek running. File cleanup is best
+        effort inside the workload.
 
         Args:
             _: Remove event.
         """
         self.unit.status = ops.MaintenanceStatus("removing Zeek")
-        try:
-            self._workload.remove()
-        except ZeekError:
-            logger.exception("Failed to remove Zeek while removing the unit")
+        self._workload.remove()
 
 
 if __name__ == "__main__":  # pragma: nocover

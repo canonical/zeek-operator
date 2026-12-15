@@ -3,7 +3,6 @@
 
 """Unit tests for the Zeek charm event handling."""
 
-import logging
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -158,19 +157,48 @@ def test_reconcile_inspection_failure_raises_service_error(
     assert isinstance(exc_info.value.__cause__, ZeekServiceError)
 
 
-def test_remove_failure_is_logged(
+def test_remove_failure_propagates(
     workload: SimpleNamespace,
-    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """
     arrange: A workload whose remove fails.
     act: Run the remove hook.
-    assert: The failure is logged and the hook does not fail.
+    assert: The failure propagates so Juju retries the removal.
     """
     context = ops.testing.Context(charm_type=ZeekCharm)
     workload.remove.side_effect = ZeekError("remove failed")
 
-    with caplog.at_level(logging.ERROR):
+    with pytest.raises(ops.testing.errors.UncaughtCharmError) as exc_info:
         context.run(context.on.remove(), ops.testing.State())
 
-    assert "Failed to remove Zeek while removing the unit" in caplog.text
+    assert isinstance(exc_info.value.__cause__, ZeekError)
+
+
+def test_reconcile_reports_restarted_worker_failure(
+    workload: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    arrange: An unchanged config with a worker that failed before the hook and
+        is healthy again after the recovery start.
+    act: Run the config-changed hook.
+    assert: The unit is blocked for this reconcile and names the restarted
+        worker instead of reporting active.
+    """
+    context = ops.testing.Context(charm_type=ZeekCharm)
+    monkeypatch.setattr(state.CharmState, "select_interfaces", lambda _value: ["eth0"])
+    workload.apply_config.return_value = False
+    workload.failed_services.side_effect = [
+        ["zeek-worker-eth0@1.service"],
+        [],
+    ]
+
+    state_out = context.run(
+        context.on.config_changed(),
+        ops.testing.State(config={"monitored-interfaces": ""}),
+    )
+
+    workload.start.assert_called_once()
+    assert state_out.unit_status == ops.testing.BlockedStatus(
+        "Zeek services failed and were restarted: zeek-worker-eth0@1.service"
+    )
