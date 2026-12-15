@@ -658,3 +658,31 @@ def test_apply_config_re_raises_when_rollback_start_fails(
 
     assert config_file.read_text() == original
     assert calls == ["stop", "start", "stop", "start"]
+
+
+def test_metrics_endpoints_use_sequential_ports_and_safe_names() -> None:
+    """
+    arrange: Two monitored interfaces, one with a dot in its name.
+    act: Build cos-agent scrape configurations.
+    assert: Processes get consecutive ports, job names are safe, and labels
+        keep the original interface name.
+    """
+    endpoints = zeek.metrics_endpoints(["eth0.100", "eth1"])
+
+    by_job = {endpoint["job_name"]: endpoint for endpoint in endpoints}
+    assert set(by_job) == {
+        "zeek_manager",
+        "zeek_logger",
+        "zeek_proxy",
+        "zeek_worker_eth0_100",
+        "zeek_worker_eth1",
+    }
+
+    def target(job: str) -> str:
+        return by_job[job]["static_configs"][0]["targets"][0]
+
+    assert target("zeek_manager") == "localhost:9991"
+    assert target("zeek_logger") == "localhost:9992"
+    assert target("zeek_proxy") == "localhost:9993"
+    assert target("zeek_worker_eth0_100") == "localhost:9994"
+    assert target("zeek_worker_eth1") == "localhost:9995"

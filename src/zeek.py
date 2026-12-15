@@ -18,6 +18,7 @@ import platform
 import pwd
 import subprocess  # nosec B404 - host tools
 import tempfile
+import typing
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -38,6 +39,7 @@ from constants import (
     ZEEK_GROUP,
     ZEEK_LOG_DIR,
     ZEEK_LOGGER_DIR,
+    ZEEK_METRICS_BASE_PORT,
     ZEEK_PACKAGE,
     ZEEK_PACKAGE_VERSION_BY_CODENAME,
     ZEEK_PREFIX,
@@ -53,7 +55,7 @@ from errors import (
     ZeekInstallError,
     ZeekRollbackError,
 )
-from helpers import _run, render_zeek_config
+from helpers import _run, render_zeek_config, section_names
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +66,62 @@ class ConfigChange:
 
     previous: str | None
     desired: str
+
+
+def metrics_endpoints(interfaces: list[str]) -> list[dict[str, typing.Any]]:
+    """Build cos-agent scrape configurations for every Zeek process.
+
+    Args:
+        interfaces: Interfaces being monitored.
+
+    Returns:
+        A list of Prometheus scrape configurations pointing at localhost ports.
+    """
+    sections = section_names(interfaces)
+    endpoints = [
+        _scrape_config("manager", ZEEK_METRICS_BASE_PORT),
+        _scrape_config("logger", ZEEK_METRICS_BASE_PORT + 1),
+        _scrape_config("proxy", ZEEK_METRICS_BASE_PORT + 2),
+    ]
+    for index, interface in enumerate(interfaces):
+        endpoints.append(
+            _scrape_config(
+                f"worker_{sections[interface]}",
+                ZEEK_METRICS_BASE_PORT + 3 + index,
+                {"zeek_interface": interface},
+            )
+        )
+    return endpoints
+
+
+def _scrape_config(
+    process: str, port: int, extra_labels: dict[str, str] | None = None
+) -> dict[str, typing.Any]:
+    """Build one cos-agent scrape configuration.
+
+    Args:
+        process: Zeek process name used in the job name.
+        port: Local metrics port.
+        extra_labels: Additional Prometheus labels.
+
+    Returns:
+        A Prometheus scrape configuration dictionary.
+    """
+    labels = {
+        "juju_charm": "zeek",
+        "zeek_process": process,
+        **(extra_labels or {}),
+    }
+    return {
+        "job_name": f"zeek_{process}",
+        "metrics_path": "/metrics",
+        "static_configs": [
+            {
+                "targets": [f"localhost:{port}"],
+                "labels": labels,
+            }
+        ],
+    }
 
 
 class ZeekWorkload:
