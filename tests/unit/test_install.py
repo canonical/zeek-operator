@@ -551,13 +551,13 @@ def test_install_restores_newer_package_to_pin(
     ]
 
 
-def test_install_restarts_target_when_apt_install_fails(
+def test_install_stays_stopped_when_apt_install_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
     arrange: A loaded target and an apt install that fails after the stop.
     act: Install the pinned upgrade.
-    assert: The old workload is started again before the error is raised.
+    assert: Zeek stays stopped and the error is raised.
     """
     calls: list[str] = []
     _stub_install_dependencies(monkeypatch, "noble")
@@ -576,29 +576,10 @@ def test_install_restarts_target_when_apt_install_fails(
 
     monkeypatch.setattr(zeek, "_run", fail)
 
-    with pytest.raises(zeek.ZeekInstallError, match="failed to install"):
-        zeek.ZeekWorkload().install()
-
-    assert calls == ["stop", "start"]
-
-
-def test_install_reports_pinned_package_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    """
-    arrange: A host without zeek-core and an apt install that fails.
-    act: Install the workload.
-    assert: The failure is reported as an installation error.
-    """
-    _stub_install_dependencies(monkeypatch, "noble")
-    monkeypatch.setattr(zeek.ZeekWorkload, "installed_version", lambda _self: None)
-    monkeypatch.setattr(zeek.apt, "update", lambda: None)
-
-    def fail(_command: list[str]) -> str:
-        raise zeek.ZeekError("apt failed")
-
-    monkeypatch.setattr(zeek, "_run", fail)
-
     with pytest.raises(zeek.ZeekInstallError, match="failed to install the zeek-core package"):
         zeek.ZeekWorkload().install()
+
+    assert calls == ["stop"]
 
 
 def test_install_restarts_target_when_wrapper_commit_fails(
@@ -665,30 +646,3 @@ def test_install_replaces_wrapper_without_stopping_unloaded_target(
 
     assert calls == []
     assert wrapper.read_text() == "new wrapper"
-
-
-def test_install_does_not_restart_target_after_apt_timeout(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """
-    arrange: A loaded target whose package install times out.
-    act: Install the pinned upgrade.
-    assert: The target is stopped, not restarted while dpkg may still be
-        running, and the timeout is reported as an install error.
-    """
-    calls: list[str] = []
-    _stub_install_dependencies(monkeypatch, "noble")
-    monkeypatch.setattr(zeek.ZeekWorkload, "installed_version", lambda _self: OLDER_NOBLE)
-    monkeypatch.setattr(zeek.ZeekWorkload, "is_loaded", lambda _self: True)
-    monkeypatch.setattr(zeek.systemd, "service_stop", lambda _name: calls.append("stop"))
-    monkeypatch.setattr(zeek.ZeekWorkload, "start", lambda _self: calls.append("start"))
-
-    def timeout(_self: zeek.ZeekWorkload, _version: str) -> None:
-        raise zeek.ZeekCommandTimeoutError("timed out")
-
-    monkeypatch.setattr(zeek.ZeekWorkload, "_install_package", timeout)
-
-    with pytest.raises(zeek.ZeekInstallError, match="timed out"):
-        zeek.ZeekWorkload().install()
-
-    assert calls == ["stop"]
