@@ -323,7 +323,7 @@ def test_remove_failure_propagates(
     assert isinstance(exc_info.value.__cause__, ZeekError)
 
 
-def test_reconcile_reports_restarted_worker_failure(
+def test_reconcile_reports_worker_failure_cleared_by_recovery(
     workload: SimpleNamespace,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -331,8 +331,8 @@ def test_reconcile_reports_restarted_worker_failure(
     arrange: An unchanged config with a worker that failed before the hook and
         is healthy again after the recovery start.
     act: Run the config-changed hook.
-    assert: The unit is blocked for this reconcile and names the restarted
-        worker instead of reporting active.
+    assert: The unit is blocked for this reconcile and names the worker
+        instead of reporting active.
     """
     context = ops.testing.Context(charm_type=ZeekCharm)
     monkeypatch.setattr(state.CharmState, "select_interfaces", lambda _value: ["eth0"])
@@ -349,5 +349,5 @@ def test_reconcile_reports_restarted_worker_failure(
 
     workload.start.assert_called_once()
     assert state_out.unit_status == ops.testing.BlockedStatus(
-        "Zeek services failed and were restarted: zeek-worker-eth0@1.service"
+        "Zeek services failed: zeek-worker-eth0@1.service; check monitored-interfaces"
     )
