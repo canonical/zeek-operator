@@ -146,3 +146,31 @@ def test_metrics_endpoint(juju: jubilant.Juju, deployment: list[str]) -> None:
         unit=unit,
     ).stdout
     assert "zeek" in output.lower() or "# HELP" in output
+
+
+def test_invalid_interface_blocks_and_recovers(juju: jubilant.Juju, deployment: list[str]) -> None:
+    """
+    arrange: A deployed Zeek subordinate.
+    act: Configure a missing interface, then restore automatic discovery.
+    assert: The unit blocks with the validation message and returns to active
+        without a manual resolve.
+    """
+    missing = "zeek-missing0"
+    juju.config(ZEEK_APP, {"monitored-interfaces": missing})
+    blocked = juju.wait(
+        lambda status: status.apps[ZEEK_APP].app_status.current == "blocked",
+        timeout=juju.wait_timeout,
+        error=jubilant.any_error,
+    )
+    assert missing in blocked.apps[ZEEK_APP].app_status.message
+
+    juju.config(ZEEK_APP, {"monitored-interfaces": ""})
+    juju.wait(
+        lambda status: jubilant.all_active(status, ZEEK_APP),
+        timeout=juju.wait_timeout,
+        error=jubilant.any_error,
+    )
+
+    for unit in deployment:
+        config = juju.exec(f"cat {ZEEK_CONF}", unit=unit).stdout
+        assert missing not in config
