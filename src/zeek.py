@@ -333,8 +333,8 @@ class ZeekWorkload:
 
         A candidate that validates but fails to start or leaves a worker
         unhealthy is kept live and the unit is blocked; there is no rollback to
-        a previous configuration. The next reconcile retries the same config
-        unless the desired interfaces change.
+        a previous configuration. The next reconcile retries ``start`` while
+        no services are failed, unless the desired interfaces change.
 
         Args:
             interfaces: Interfaces to monitor.
