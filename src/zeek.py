@@ -47,11 +47,12 @@ from constants import (
     ZEEK_USER,
 )
 from errors import (
+    ZeekCommandTimeoutError,
     ZeekError,
     ZeekInstallError,
     ZeekServiceError,
 )
-from helpers import _run, render_zeek_config
+from helpers import _run, render_zeek_config, section_names
 
 logger = logging.getLogger(__name__)
 
@@ -173,6 +174,11 @@ class ZeekWorkload:
         )
         try:
             self._install_package(pinned_version)
+        except ZeekCommandTimeoutError as exc:
+            raise ZeekInstallError(
+                f"timed out installing the {ZEEK_PACKAGE} package at {pinned_version}; "
+                "the package transaction may still be running"
+            ) from exc
         except ZeekError as exc:
             if was_loaded:
                 self._restart_previous_target()
@@ -440,15 +446,20 @@ class ZeekWorkload:
         except OSError as exc:
             logger.warning("Failed to remove staged config %s: %s", path, exc)
 
-    def failed_services(self) -> list[str]:
-        """Return the names of failed Zeek service units.
+    def failed_services(self, interfaces: list[str] | None = None) -> list[str]:
+        """Return the names of unhealthy Zeek service units.
 
         ``zeek.target`` can stay active even when an individual worker has
         failed, so this check keeps an apparently active unit from hiding a
-        broken capture process.
+        broken capture process. When ``interfaces`` is given, the expected
+        worker units are checked too, so a masked, missing or inactive worker
+        is reported even if systemd has no failed unit for it.
+
+        Args:
+            interfaces: Interfaces that should have a running worker.
 
         Returns:
-            Failed ``zeek-*.service`` unit names, or an empty list.
+            Unhealthy ``zeek-*.service`` unit names, or an empty list.
 
         Raises:
             ZeekServiceError: If systemd cannot be queried.
@@ -468,23 +479,62 @@ class ZeekWorkload:
         except ZeekError as exc:
             raise ZeekServiceError(f"failed to query Zeek services: {exc}") from exc
 
-        failed = []
+        states = self._service_states(output)
+        unhealthy = self._failed_unit_names(states)
+        if interfaces:
+            unhealthy.update(self._unhealthy_workers(states, interfaces))
+        return sorted(unhealthy)
+
+    @staticmethod
+    def _service_states(output: str) -> dict[str, tuple[str, str, str]]:
+        """Parse ``systemctl list-units`` output into unit states."""
+        states: dict[str, tuple[str, str, str]] = {}
         for line in output.splitlines():
             parts = line.split()
-            if len(parts) < 4:
+            if len(parts) >= 4:
+                states[parts[0]] = (parts[1], parts[2], parts[3])
+        return states
+
+    @staticmethod
+    def _failed_unit_names(states: dict[str, tuple[str, str, str]]) -> set[str]:
+        """Return units that systemd reports with a failed or error state."""
+        unhealthy: set[str] = set()
+        for unit, (load_state, active_state, sub_state) in states.items():
+            if load_state in {"bad-setting", "error"}:
+                unhealthy.add(unit)
                 continue
-            if parts[1] in {"bad-setting", "error"}:
-                failed.append(parts[0])
-                continue
-            if parts[1] != "loaded":
+            if load_state != "loaded":
                 continue
             if (
-                parts[2] == "failed"
-                or parts[3] == "failed"
-                or (parts[2] == "activating" and parts[3] == "auto-restart")
+                active_state == "failed"
+                or sub_state == "failed"
+                or (active_state == "activating" and sub_state == "auto-restart")
             ):
-                failed.append(parts[0])
-        return failed
+                unhealthy.add(unit)
+        return unhealthy
+
+    @staticmethod
+    def _unhealthy_workers(
+        states: dict[str, tuple[str, str, str]], interfaces: list[str]
+    ) -> set[str]:
+        """Return expected worker units that are missing or not running."""
+        unhealthy: set[str] = set()
+        for section in section_names(interfaces).values():
+            unit = f"zeek-worker-{section}@1.service"
+            state = states.get(unit)
+            if state is None:
+                unhealthy.add(unit)
+                continue
+            load_state, active_state, sub_state = state
+            if load_state != "loaded":
+                unhealthy.add(unit)
+                continue
+            if active_state == "active":
+                continue
+            if active_state == "activating" and sub_state == "start":
+                continue
+            unhealthy.add(unit)
+        return unhealthy
 
     def version(self) -> str | None:
         """Return the installed Zeek version.

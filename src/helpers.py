@@ -22,7 +22,7 @@ from constants import (
     UNSAFE_NAME_CHAR_RE,
     ZEEK_METRICS_BASE_PORT,
 )
-from errors import ZeekError
+from errors import ZeekCommandTimeoutError, ZeekError
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +50,7 @@ def _run(command: list[str]) -> str:
     except FileNotFoundError as exc:
         raise ZeekError(f"required executable not found: {command[0]}") from exc
     except subprocess.TimeoutExpired as exc:
-        raise ZeekError(f"command timed out: {' '.join(command)}") from exc
+        raise ZeekCommandTimeoutError(f"command timed out: {' '.join(command)}") from exc
     except subprocess.CalledProcessError as exc:
         detail = (exc.stderr or exc.stdout or "").strip()
         raise ZeekError(f"command failed: {' '.join(command)}: {detail}") from exc
@@ -58,11 +58,12 @@ def _run(command: list[str]) -> str:
 
 
 def interface_exists(name: str) -> bool:
-    """Return whether the kernel has an interface with this name.
+    """Return whether the kernel has an interface with exactly this name.
 
-    ``socket.if_nametoindex`` asks the kernel directly, so the name is not
-    interpreted as a filesystem path. Missing, overlong, and malformed names
-    all raise ``OSError``.
+    The name is compared against ``socket.if_nameindex``. The
+    ``socket.if_nametoindex`` ioctl is not used because the kernel strips an
+    ``:alias`` suffix before the lookup, so names such as ``eth0:1`` would be
+    accepted even though no such interface exists.
 
     Args:
         name: Network interface name.
@@ -71,10 +72,9 @@ def interface_exists(name: str) -> bool:
         ``True`` when the interface exists in the current network namespace.
     """
     try:
-        socket.if_nametoindex(name)
-    except (OSError, ValueError):
+        return any(ifname == name for _, ifname in socket.if_nameindex())
+    except OSError:
         return False
-    return True
 
 
 def is_excluded_interface(name: str) -> bool:
