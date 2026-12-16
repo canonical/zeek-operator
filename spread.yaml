@@ -6,13 +6,13 @@ path: /home/ubuntu/proj
 kill-timeout: 90m
 warn-timeout: 1m
 backends:
-  integration-test-juju36:
+  juju3.6:
     type: integration-test
     systems:
     - ubuntu-24.04
     environment:
       CONCIERGE: concierge.yaml
-  integration-test-juju4:
+  juju4:
     type: integration-test
     systems:
     - ubuntu-24.04
@@ -31,8 +31,8 @@ integration-suites:
     summary: Zeek deployment tests on Ubuntu 24.04
     working-dir: ./
     backends:
-    - integration-test-juju36
-    - integration-test-juju4
+    - juju3.6
+    - juju4
     systems:
     - ubuntu-24.04
     auto-discover: false
@@ -45,7 +45,7 @@ integration-suites:
     summary: Zeek deployment tests on Ubuntu 26.04
     working-dir: ./
     backends:
-    - integration-test-juju4
+    - juju4
     systems:
     - ubuntu-24.04
     auto-discover: false
