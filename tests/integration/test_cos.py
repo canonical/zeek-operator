@@ -7,13 +7,11 @@ import jubilant
 import pytest
 import yaml
 
-from integration.constants import (
-    OTEL_APP,
-    OTEL_CHANNEL,
-    PRINCIPAL_APP,
-    ZEEK_APP,
-    ZEEK_LOG_DIR,
-)
+PRINCIPAL_APP = "ubuntu"
+ZEEK_APP = "zeek"
+ZEEK_LOG_DIR = "/var/log/zeek"
+OTEL_APP = "otelcol"
+OTEL_CHANNEL = "0.130/stable"
 
 LOG_RECEIVER = "filelog/var-log"
 COS_AGENT_RECEIVER_PREFIX = "prometheus/cos-agent/"

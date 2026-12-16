@@ -10,9 +10,10 @@ from collections.abc import Generator
 import jubilant
 import pytest
 
-from integration.constants import PRINCIPAL_APP, ZEEK_APP
-
 logger = logging.getLogger(__name__)
+
+PRINCIPAL_APP = "ubuntu"
+ZEEK_APP = "zeek"
 
 WAIT_TIMEOUT_SECONDS = 10 * 60
 

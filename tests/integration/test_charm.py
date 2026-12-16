@@ -5,7 +5,11 @@
 
 import jubilant
 
-from integration.constants import PRINCIPAL_APP, ZEEK_APP, ZEEK_CONF, ZEEK_LOG_DIR, ZEEK_TARGET
+PRINCIPAL_APP = "ubuntu"
+ZEEK_APP = "zeek"
+ZEEK_TARGET = "zeek.target"
+ZEEK_CONF = "/etc/zeek/zeek.conf"
+ZEEK_LOG_DIR = "/var/log/zeek"
 
 
 def test_deploy_and_service(juju: jubilant.Juju, deployment: list[str], base: str) -> None:
