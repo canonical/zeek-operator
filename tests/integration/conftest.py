@@ -144,12 +144,7 @@ def otelcol_unit_fixture(
     _integrate(juju, f"{ZEEK_APP}:cos-agent", f"{OTEL_APP}:cos-agent")
 
     def ready(status: jubilant.Status) -> bool:
-        otel_units = status.get_units(OTEL_APP)
-        if not otel_units:
-            return False
-        return status.apps[ZEEK_APP].app_status.current == "active" and all(
-            unit.juju_status.current == "idle" for unit in otel_units.values()
-        )
+        return jubilant.all_active(status, ZEEK_APP) and jubilant.all_agents_idle(status, OTEL_APP)
 
     status = juju.wait(ready, timeout=max(juju.wait_timeout, 15 * 60), error=jubilant.any_error)
     unit = next(iter(status.get_units(OTEL_APP)), None)
