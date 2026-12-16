@@ -14,6 +14,8 @@ logger = logging.getLogger(__name__)
 
 PRINCIPAL_APP = "ubuntu"
 ZEEK_APP = "zeek"
+OTEL_APP = "otelcol"
+OTEL_CHANNEL = "0.130/stable"
 
 WAIT_TIMEOUT_SECONDS = 10 * 60
 
@@ -110,3 +112,47 @@ def deployment_fixture(
     if not units:
         raise RuntimeError(f"No {ZEEK_APP} units found after deployment")
     return units
+
+
+def _integrate(juju: jubilant.Juju, provider: str, requirer: str) -> None:
+    """Integrate two endpoints, tolerating an existing relation."""
+    try:
+        juju.integrate(provider, requirer)
+    except jubilant.CLIError as exc:
+        if "already" not in str(exc).lower():
+            raise
+
+
+@pytest.fixture(scope="module", name="otelcol_unit")
+def otelcol_unit_fixture(
+    juju: jubilant.Juju,
+    deployment: list[str],
+    base: str,
+) -> str:
+    """Deploy the collector on the principal and relate it to Zeek."""
+    current = juju.status()
+    if OTEL_APP not in current.apps:
+        logger.info("Deploying COS collector %s", OTEL_APP)
+        juju.deploy(
+            "opentelemetry-collector",
+            app=OTEL_APP,
+            channel=OTEL_CHANNEL,
+            base=base,
+        )
+
+    _integrate(juju, f"{PRINCIPAL_APP}:juju-info", f"{OTEL_APP}:juju-info")
+    _integrate(juju, f"{ZEEK_APP}:cos-agent", f"{OTEL_APP}:cos-agent")
+
+    def ready(status: jubilant.Status) -> bool:
+        otel_units = status.get_units(OTEL_APP)
+        if not otel_units:
+            return False
+        return status.apps[ZEEK_APP].app_status.current == "active" and all(
+            unit.juju_status.current == "idle" for unit in otel_units.values()
+        )
+
+    status = juju.wait(ready, timeout=max(juju.wait_timeout, 15 * 60), error=jubilant.any_error)
+    unit = next(iter(status.get_units(OTEL_APP)), None)
+    if unit is None:
+        raise RuntimeError(f"No {OTEL_APP} unit found after deployment")
+    return unit
