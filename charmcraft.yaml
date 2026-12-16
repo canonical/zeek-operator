@@ -68,6 +68,6 @@ provides:
     limit: 1
     description: |
       Exposes Zeek's Prometheus metrics endpoints to the COS agent, such
-      as the OpenTelemetry Collector machine charm. Grafana Agent is
-      deprecated but remains compatible. Each Zeek process (manager, logger,
-      proxy and workers) exposes its own metrics port on localhost.
+      as the OpenTelemetry Collector machine charm. Each Zeek process
+      (manager, logger, proxy and workers) exposes its own metrics port on
+      localhost.
