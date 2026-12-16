@@ -13,7 +13,7 @@ changes:
     outputs.
   urls:
     pr:
-      - "https://github.com/canonical/zeek-operator/pull/21"
+      - "https://github.com/canonical/zeek-operator/pull/22"
     related_doc: null
     related_issue: null
   visibility: internal
