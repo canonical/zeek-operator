@@ -19,8 +19,7 @@ def test_deploy_and_service(juju: jubilant.Juju, deployment: list[str], base: st
     assert: Both applications are active and zeek.target is running.
     """
     status = juju.status()
-    assert status.apps[PRINCIPAL_APP].app_status.current == "active"
-    assert status.apps[ZEEK_APP].app_status.current == "active"
+    assert jubilant.all_active(status, PRINCIPAL_APP, ZEEK_APP)
 
     for unit in deployment:
         version = juju.exec(
@@ -113,7 +112,7 @@ def test_invalid_interface_blocks_and_recovers(juju: jubilant.Juju, deployment: 
     missing = "zeek-missing0"
     juju.config(ZEEK_APP, {"monitored-interfaces": missing})
     blocked = juju.wait(
-        lambda status: status.apps[ZEEK_APP].app_status.current == "blocked",
+        lambda status: jubilant.all_blocked(status, ZEEK_APP),
         timeout=juju.wait_timeout,
         error=jubilant.any_error,
     )

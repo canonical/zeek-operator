@@ -143,10 +143,12 @@ def otelcol_unit_fixture(
     _integrate(juju, f"{PRINCIPAL_APP}:juju-info", f"{OTEL_APP}:juju-info")
     _integrate(juju, f"{ZEEK_APP}:cos-agent", f"{OTEL_APP}:cos-agent")
 
-    def ready(status: jubilant.Status) -> bool:
-        return jubilant.all_active(status, ZEEK_APP) and jubilant.all_agents_idle(status, OTEL_APP)
-
-    status = juju.wait(ready, timeout=max(juju.wait_timeout, 15 * 60), error=jubilant.any_error)
+    status = juju.wait(
+        lambda status: jubilant.all_active(status, ZEEK_APP)
+        and jubilant.all_agents_idle(status, OTEL_APP),
+        timeout=max(juju.wait_timeout, 15 * 60),
+        error=jubilant.any_error,
+    )
     unit = next(iter(status.get_units(OTEL_APP)), None)
     if unit is None:
         raise RuntimeError(f"No {OTEL_APP} unit found after deployment")
