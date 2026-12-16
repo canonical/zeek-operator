@@ -3,11 +3,16 @@
 
 """Fixtures for charm integration tests."""
 
+import logging
 import typing
 from collections.abc import Generator
 
 import jubilant
 import pytest
+
+from integration.constants import PRINCIPAL_APP, ZEEK_APP
+
+logger = logging.getLogger(__name__)
 
 WAIT_TIMEOUT_SECONDS = 10 * 60
 
@@ -64,3 +69,43 @@ def juju_fixture(request: pytest.FixtureRequest) -> Generator[jubilant.Juju, Non
         yield juju
         show_debug_log(juju)
         return
+
+
+@pytest.fixture(scope="module", name="deployment")
+def deployment_fixture(
+    juju: jubilant.Juju,
+    charm: str,
+    base: str,
+) -> list[str]:
+    """Deploy a principal charm with the Zeek subordinate and return its units."""
+    current = juju.status()
+    if PRINCIPAL_APP not in current.apps:
+        logger.info("Deploying principal application %s on %s", PRINCIPAL_APP, base)
+        juju.deploy(
+            "ubuntu",
+            app=PRINCIPAL_APP,
+            base=base,
+            channel="latest/edge" if base == "ubuntu@26.04" else "latest/stable",
+            constraints={"virt-type": "virtual-machine", "cores": 2, "mem": "4G"},
+        )
+
+    if ZEEK_APP not in current.apps:
+        logger.info("Deploying subordinate application %s", ZEEK_APP)
+        juju.deploy(charm, app=ZEEK_APP, base=base)
+
+    logger.info("Integrating %s with %s", PRINCIPAL_APP, ZEEK_APP)
+    try:
+        juju.integrate(f"{PRINCIPAL_APP}:juju-info", f"{ZEEK_APP}:general-info")
+    except jubilant.CLIError as exc:
+        if "already" not in str(exc).lower():
+            raise
+
+    status = juju.wait(
+        lambda status: jubilant.all_active(status, PRINCIPAL_APP, ZEEK_APP),
+        timeout=juju.wait_timeout,
+        error=jubilant.any_error,
+    )
+    units = list(status.get_units(ZEEK_APP))
+    if not units:
+        raise RuntimeError(f"No {ZEEK_APP} units found after deployment")
+    return units

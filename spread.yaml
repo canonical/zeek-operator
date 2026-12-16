@@ -40,6 +40,7 @@ integration-suites:
     environment:
       BASE: ubuntu@24.04
       MODULE/test_charm: tests/integration/test_charm.py
+      MODULE/test_cos: tests/integration/test_cos.py
   tests/integration/ubuntu-26.04:
     summary: Zeek deployment tests on Ubuntu 26.04
     working-dir: ./
