@@ -119,6 +119,7 @@ def test_ensure_directories_creates_log_mount(
     monkeypatch.setattr(zeek, "_run", run)
     monkeypatch.setattr(zeek.os, "replace", replace)
     monkeypatch.setattr(zeek.systemd, "daemon_reload", lambda: reloads.append(True))
+    monkeypatch.setattr(zeek.ZeekWorkload, "_log_mount_active", lambda _self: True)
 
     workload = zeek.ZeekWorkload()
     workload._ensure_directories()
@@ -132,11 +133,8 @@ def test_ensure_directories_creates_log_mount(
     assert f"Where={log_dir}" in content
     assert "Options=bind" in content
     assert replacements == [mount_file]
-    assert commands == [
-        [zeek.SYSTEMCTL, "enable", "--now", "var-log-zeek.mount"],
-        [zeek.SYSTEMCTL, "enable", "--now", "var-log-zeek.mount"],
-    ]
-    assert reloads == [True, True]
+    assert commands == [[zeek.SYSTEMCTL, "enable", "--now", "var-log-zeek.mount"]]
+    assert reloads == [True]
 
 
 def test_ensure_directories_replaces_legacy_log_symlink(
@@ -724,3 +722,79 @@ def test_ensure_directories_reports_mount_failure(
 
     with pytest.raises(zeek.ZeekInstallError, match="failed to prepare"):
         zeek.ZeekWorkload()._ensure_directories()
+
+
+def test_ensure_directories_enables_inactive_mount(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """
+    arrange: An existing, unchanged mount unit whose mount is not active.
+    act: Prepare the Zeek directories twice.
+    assert: The unchanged unit is not reloaded but the mount is enabled.
+    """
+    spool_dir = tmp_path / "spool"
+    logger_dir = spool_dir / "logger-1"
+    log_dir = tmp_path / "var-log-zeek"
+    mount_file = tmp_path / "var-log-zeek.mount"
+    commands: list[list[str]] = []
+    reloads: list[bool] = []
+    monkeypatch.setattr(zeek, "ZEEK_SPOOL_DIR", spool_dir)
+    monkeypatch.setattr(zeek, "ZEEK_LOGGER_DIR", logger_dir)
+    monkeypatch.setattr(zeek, "ZEEK_LOG_DIR", log_dir)
+    monkeypatch.setattr(zeek, "ZEEK_LOG_MOUNT_FILE", mount_file)
+    monkeypatch.setattr(zeek, "ZEEK_LOG_MOUNT_UNIT", "var-log-zeek.mount")
+    monkeypatch.setattr(zeek.pwd, "getpwnam", lambda _name: SimpleNamespace(pw_uid=os.getuid()))
+    monkeypatch.setattr(zeek.grp, "getgrnam", lambda _name: SimpleNamespace(gr_gid=os.getgid()))
+
+    def run(command: list[str]) -> str:
+        commands.append(command)
+        return ""
+
+    monkeypatch.setattr(zeek, "_run", run)
+    monkeypatch.setattr(zeek.systemd, "daemon_reload", lambda: reloads.append(True))
+    active = True
+    monkeypatch.setattr(zeek.ZeekWorkload, "_log_mount_active", lambda _self: active)
+
+    workload = zeek.ZeekWorkload()
+    workload._ensure_directories()
+    commands.clear()
+    reloads.clear()
+
+    active = False
+    workload._ensure_directories()
+
+    assert commands == [[zeek.SYSTEMCTL, "enable", "--now", "var-log-zeek.mount"]]
+    assert reloads == []
+
+
+def test_ensure_directories_warns_when_target_has_files(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """
+    arrange: A non-mounted log directory containing a file.
+    act: Prepare the Zeek directories.
+    assert: The bind mount is set up and the hidden files are logged.
+    """
+    spool_dir = tmp_path / "spool"
+    logger_dir = spool_dir / "logger-1"
+    log_dir = tmp_path / "var-log-zeek"
+    log_dir.mkdir()
+    (log_dir / "old.log").write_text("old")
+    mount_file = tmp_path / "var-log-zeek.mount"
+    monkeypatch.setattr(zeek, "ZEEK_SPOOL_DIR", spool_dir)
+    monkeypatch.setattr(zeek, "ZEEK_LOGGER_DIR", logger_dir)
+    monkeypatch.setattr(zeek, "ZEEK_LOG_DIR", log_dir)
+    monkeypatch.setattr(zeek, "ZEEK_LOG_MOUNT_FILE", mount_file)
+    monkeypatch.setattr(zeek, "ZEEK_LOG_MOUNT_UNIT", "var-log-zeek.mount")
+    monkeypatch.setattr(zeek.pwd, "getpwnam", lambda _name: SimpleNamespace(pw_uid=os.getuid()))
+    monkeypatch.setattr(zeek.grp, "getgrnam", lambda _name: SimpleNamespace(gr_gid=os.getgid()))
+    monkeypatch.setattr(zeek, "_run", lambda _command: "")
+    monkeypatch.setattr(zeek.systemd, "daemon_reload", lambda: None)
+
+    with caplog.at_level("WARNING"):
+        zeek.ZeekWorkload()._ensure_directories()
+
+    assert "not a mountpoint but contains 1 entries" in caplog.text
+    assert "old.log" in caplog.text

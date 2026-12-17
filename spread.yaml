@@ -53,3 +53,4 @@ integration-suites:
     environment:
       BASE: ubuntu@26.04
       MODULE/test_charm: tests/integration/test_charm.py
+      MODULE/test_cos: tests/integration/test_cos.py

@@ -100,7 +100,6 @@ def _scrape_config(
         A Prometheus scrape configuration dictionary.
     """
     labels = {
-        "juju_charm": "zeek",
         "zeek_process": process,
         **(extra_labels or {}),
     }
@@ -843,8 +842,22 @@ class ZeekWorkload:
             os.chown(ZEEK_LOGGER_DIR, user.pw_uid, group.gr_gid)
             if ZEEK_LOG_DIR.is_symlink():
                 ZEEK_LOG_DIR.unlink()
+            if not os.path.ismount(ZEEK_LOG_DIR) and ZEEK_LOG_DIR.is_dir():
+                entries = list(ZEEK_LOG_DIR.iterdir())
+                if entries:
+                    names = ", ".join(entry.name for entry in entries[:3])
+                    if len(entries) > 3:
+                        names += f" (+{len(entries) - 3} more)"
+                    logger.warning(
+                        "%s is not a mountpoint but contains %d entries; "
+                        "the bind mount will hide them: %s",
+                        ZEEK_LOG_DIR,
+                        len(entries),
+                        names,
+                    )
             ZEEK_LOG_DIR.mkdir(parents=True, exist_ok=True)
             ZEEK_LOG_MOUNT_FILE.parent.mkdir(parents=True, exist_ok=True)
+            changed = False
             if (
                 not ZEEK_LOG_MOUNT_FILE.exists()
                 or ZEEK_LOG_MOUNT_FILE.read_text(encoding="utf-8") != mount_unit
@@ -853,10 +866,21 @@ class ZeekWorkload:
                 temporary.write_text(mount_unit, encoding="utf-8")
                 os.chmod(temporary, 0o644)
                 os.replace(temporary, ZEEK_LOG_MOUNT_FILE)
-            systemd.daemon_reload()
-            _run([SYSTEMCTL, "enable", "--now", ZEEK_LOG_MOUNT_UNIT])
+                changed = True
+            if changed:
+                systemd.daemon_reload()
+            if changed or not self._log_mount_active():
+                _run([SYSTEMCTL, "enable", "--now", ZEEK_LOG_MOUNT_UNIT])
         except (OSError, systemd.SystemdError, ZeekError) as exc:
             raise ZeekInstallError(f"failed to prepare {ZEEK_LOG_DIR}: {exc}") from exc
+
+    @staticmethod
+    def _log_mount_active() -> bool:
+        """Return whether the log bind-mount unit is active."""
+        try:
+            return systemd.service_running(ZEEK_LOG_MOUNT_UNIT)
+        except systemd.SystemdError:
+            return False
 
     def _validate_config(self, content: str) -> None:
         """Validate ``zeek.conf`` with the upstream systemd generator.

@@ -6,7 +6,8 @@
 import jubilant
 import yaml
 
-ZEEK_LOG_DIR = "/var/log/zeek"
+from integration.helpers import ZEEK_LOG_DIR, wait_for_file
+
 LOG_RECEIVER = "filelog/var-log"
 COS_AGENT_RECEIVER_PREFIX = "prometheus/cos-agent/"
 
@@ -25,12 +26,7 @@ def test_otel_configures_zeek_logs_and_metrics(
         can read the Zeek log file.
     """
     unit = otelcol_unit
-    for zeek_unit in deployment:
-        juju.exec(
-            f"sh -c 'for _ in $(seq 1 60); do "
-            f"[ -f {ZEEK_LOG_DIR}/conn.log ] && exit 0; sleep 2; done; exit 1'",
-            unit=zeek_unit,
-        )
+    wait_for_file(juju, deployment, f"{ZEEK_LOG_DIR}/conn.log")
 
     config_path = f"/etc/otelcol/config.d/{unit.replace('/', '_')}.yaml"
     config = yaml.safe_load(juju.exec(f"cat {config_path}", unit=unit).stdout)

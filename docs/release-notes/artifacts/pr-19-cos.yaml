@@ -16,5 +16,5 @@ changes:
       - "https://github.com/canonical/zeek-operator/pull/19"
     related_doc: null
     related_issue: null
-  visibility: internal
+  visibility: public
   highlight: false

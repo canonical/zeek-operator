@@ -126,7 +126,8 @@ class ZeekCharm(ops.CharmBase):
         """
         try:
             interfaces = CharmState.from_charm(self).monitored_interfaces
-        except ZeekInvalidConfigError:
+        except ZeekInvalidConfigError as exc:
+            logger.warning("Invalid Zeek configuration; COS scrape targets are empty: %s", exc)
             interfaces = []
         return metrics_endpoints(interfaces)
 

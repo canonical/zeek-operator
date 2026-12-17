@@ -10,12 +10,15 @@ from collections.abc import Generator
 import jubilant
 import pytest
 
-logger = logging.getLogger(__name__)
+from integration.helpers import (
+    OTEL_APP,
+    OTEL_CHANNEL,
+    PRINCIPAL_APP,
+    ZEEK_APP,
+    wait_for_active,
+)
 
-PRINCIPAL_APP = "ubuntu"
-ZEEK_APP = "zeek"
-OTEL_APP = "otelcol"
-OTEL_CHANNEL = "0.130/stable"
+logger = logging.getLogger(__name__)
 
 WAIT_TIMEOUT_SECONDS = 10 * 60
 
@@ -96,6 +99,8 @@ def deployment_fixture(
         logger.info("Deploying subordinate application %s", ZEEK_APP)
         juju.deploy(charm, app=ZEEK_APP, base=base)
 
+    # Specify both endpoints explicitly: Juju 4 does not reliably prefer an
+    # explicit endpoint over the implicit juju-info relation.
     logger.info("Integrating %s with %s", PRINCIPAL_APP, ZEEK_APP)
     try:
         juju.integrate(f"{PRINCIPAL_APP}:juju-info", f"{ZEEK_APP}:general-info")
@@ -103,11 +108,7 @@ def deployment_fixture(
         if "already" not in str(exc).lower():
             raise
 
-    status = juju.wait(
-        lambda status: jubilant.all_active(status, PRINCIPAL_APP, ZEEK_APP),
-        timeout=juju.wait_timeout,
-        error=jubilant.any_error,
-    )
+    status = wait_for_active(juju, PRINCIPAL_APP, ZEEK_APP)
     units = list(status.get_units(ZEEK_APP))
     if not units:
         raise RuntimeError(f"No {ZEEK_APP} units found after deployment")

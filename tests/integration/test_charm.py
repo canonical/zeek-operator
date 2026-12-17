@@ -3,13 +3,19 @@
 
 """Integration tests for the Zeek subordinate charm."""
 
+import re
+
 import jubilant
 
-PRINCIPAL_APP = "ubuntu"
-ZEEK_APP = "zeek"
-ZEEK_TARGET = "zeek.target"
-ZEEK_CONF = "/etc/zeek/zeek.conf"
-ZEEK_LOG_DIR = "/var/log/zeek"
+from integration.helpers import (
+    PRINCIPAL_APP,
+    ZEEK_APP,
+    ZEEK_CONF,
+    ZEEK_LOG_DIR,
+    ZEEK_TARGET,
+    wait_for_active,
+    wait_for_file,
+)
 
 
 def test_deploy_and_service(juju: jubilant.Juju, deployment: list[str], base: str) -> None:
@@ -40,6 +46,8 @@ def test_configuration_and_logs(juju: jubilant.Juju, deployment: list[str]) -> N
     assert: The metrics port and at least one AF_PACKET interface are
         configured, and Zeek logs are available as real files at /var/log/zeek.
     """
+    wait_for_file(juju, deployment, f"{ZEEK_LOG_DIR}/conn.log")
+
     for unit in deployment:
         config = juju.exec(f"cat {ZEEK_CONF}", unit=unit).stdout
         assert "metrics_port = 9991" in config
@@ -48,10 +56,6 @@ def test_configuration_and_logs(juju: jubilant.Juju, deployment: list[str]) -> N
         # Loopback is excluded from automatic discovery.
         assert "[interface lo]" not in config
 
-        juju.exec(
-            f"sh -c 'for _ in $(seq 1 30); do [ -f {ZEEK_LOG_DIR}/conn.log ] && exit 0; sleep 2; done; exit 1'",
-            unit=unit,
-        )
         juju.exec(f"mountpoint -q {ZEEK_LOG_DIR}", unit=unit)
 
 
@@ -70,36 +74,28 @@ def test_explicit_interface_configuration(juju: jubilant.Juju, deployment: list[
     assert interface, "Could not determine a non-loopback interface"
 
     juju.config(ZEEK_APP, {"monitored-interfaces": interface})
-    juju.wait(
-        lambda status: jubilant.all_active(status, ZEEK_APP),
-        timeout=juju.wait_timeout,
-        error=jubilant.any_error,
-    )
+    wait_for_active(juju, ZEEK_APP)
 
     config = juju.exec(f"cat {ZEEK_CONF}", unit=unit).stdout
     assert f"interface = af_packet::{interface}" in config
 
     # Leave the model in automatic-discovery mode for the remaining tests.
     juju.config(ZEEK_APP, {"monitored-interfaces": ""})
-    juju.wait(
-        lambda status: jubilant.all_active(status, ZEEK_APP),
-        timeout=juju.wait_timeout,
-        error=jubilant.any_error,
-    )
+    wait_for_active(juju, ZEEK_APP)
 
 
-def test_metrics_endpoint(juju: jubilant.Juju, deployment: list[str]) -> None:
+def test_metrics_endpoints(juju: jubilant.Juju, deployment: list[str]) -> None:
     """
     arrange: A deployed Zeek subordinate.
-    act: Query the manager metrics endpoint.
-    assert: The Prometheus endpoint returns Zeek metrics.
+    act: Query the manager, logger, proxy and first worker metrics endpoints.
+    assert: Each endpoint exposes Zeek-specific metrics.
     """
     unit = deployment[0]
-    output = juju.exec(
-        "curl -fsS http://localhost:9991/metrics | head -n 20",
-        unit=unit,
-    ).stdout
-    assert "zeek" in output.lower() or "# HELP" in output
+    for port in (9991, 9992, 9993, 9994):
+        output = juju.exec(f"curl -fsS http://localhost:{port}/metrics", unit=unit).stdout
+        assert re.search(r"^zeek_\w+", output, re.MULTILINE), (
+            f"no Zeek metric on port {port}:\n{output[:300]}"
+        )
 
 
 def test_invalid_interface_blocks_and_recovers(juju: jubilant.Juju, deployment: list[str]) -> None:
@@ -119,11 +115,7 @@ def test_invalid_interface_blocks_and_recovers(juju: jubilant.Juju, deployment: 
     assert missing in blocked.apps[ZEEK_APP].app_status.message
 
     juju.config(ZEEK_APP, {"monitored-interfaces": ""})
-    juju.wait(
-        lambda status: jubilant.all_active(status, ZEEK_APP),
-        timeout=juju.wait_timeout,
-        error=jubilant.any_error,
-    )
+    wait_for_active(juju, ZEEK_APP)
 
     for unit in deployment:
         config = juju.exec(f"cat {ZEEK_CONF}", unit=unit).stdout

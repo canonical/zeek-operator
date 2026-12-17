@@ -416,6 +416,7 @@ def test_cos_agent_relation_publishes_all_process_endpoints(
 
 def test_cos_agent_publishes_base_jobs_when_interfaces_are_invalid(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """
     arrange: A cos-agent relation and an invalid interface configuration.
@@ -431,13 +432,14 @@ def test_cos_agent_publishes_base_jobs_when_interfaces_are_invalid(
     monkeypatch.setattr(state.CharmState, "select_interfaces", fail)
     relation = ops.testing.Relation(endpoint="cos-agent", interface="cos_agent")
 
-    state_out = context.run(
-        context.on.relation_joined(relation),
-        ops.testing.State(
-            config={"monitored-interfaces": "missing0"},
-            relations={relation},
-        ),
-    )
+    with caplog.at_level(logging.WARNING):
+        state_out = context.run(
+            context.on.relation_joined(relation),
+            ops.testing.State(
+                config={"monitored-interfaces": "missing0"},
+                relations={relation},
+            ),
+        )
 
     payload = json.loads(state_out.get_relation(relation.id).local_unit_data["config"])
     targets = sorted(
@@ -447,3 +449,4 @@ def test_cos_agent_publishes_base_jobs_when_interfaces_are_invalid(
         for target in static_config["targets"]
     )
     assert targets == ["localhost:9991", "localhost:9992", "localhost:9993"]
+    assert "COS scrape targets are empty" in caplog.text
