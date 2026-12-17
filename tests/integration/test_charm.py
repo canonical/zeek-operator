@@ -1,33 +1,122 @@
-#!/usr/bin/env python3
-
 # Copyright 2026 Canonical Ltd.
 # See LICENSE file for licensing details.
 
-"""Integration tests."""
+"""Integration tests for the Zeek subordinate charm."""
 
-import logging
-from pathlib import Path
+import re
 
 import jubilant
-import pytest
-import yaml
 
-pytestmark = pytest.mark.skip(
-    reason="Integration coverage for the subordinate charm lands in a follow-up PR."
+from integration.helpers import (
+    PRINCIPAL_APP,
+    ZEEK_APP,
+    ZEEK_CONF,
+    ZEEK_LOG_DIR,
+    ZEEK_TARGET,
+    wait_for_active,
+    wait_for_file,
 )
 
-logger = logging.getLogger(__name__)
 
-CHARMCRAFT = yaml.safe_load(Path("./charmcraft.yaml").read_text())
-RESOURCES = {name: val["upstream-source"] for name, val in CHARMCRAFT.get("resources", {}).items()}
-
-
-@pytest.mark.abort_on_fail
-def test_deploy(juju: jubilant.Juju, charm_path: str):
+def test_deploy_and_service(juju: jubilant.Juju, deployment: list[str], base: str) -> None:
     """
-    arrange: A Juju model with MicroK8s.
-    act: Deploy the charm with its OCI image resource.
-    assert: The charm reaches active status.
+    arrange: A principal application with the Zeek subordinate integrated.
+    act: Inspect the deployed applications and the Zeek process group.
+    assert: Both applications are active and zeek.target is running.
     """
-    juju.deploy(charm_path, resources=RESOURCES)
-    juju.wait(jubilant.all_active)
+    status = juju.status()
+    assert jubilant.all_active(status, PRINCIPAL_APP, ZEEK_APP)
+
+    for unit in deployment:
+        version = juju.exec(
+            '. /etc/os-release; printf "%s" "$VERSION_ID"', unit=unit
+        ).stdout.strip()
+        assert version == base.removeprefix("ubuntu@"), f"Unexpected workload OS: {version}"
+
+        result = juju.exec(f"systemctl is-active {ZEEK_TARGET}", unit=unit).stdout.strip()
+        assert result == "active", f"{ZEEK_TARGET} is not active: {result}"
+
+        juju.exec(f"test -f {ZEEK_CONF}", unit=unit)
+
+
+def test_configuration_and_logs(juju: jubilant.Juju, deployment: list[str]) -> None:
+    """
+    arrange: A deployed Zeek subordinate using automatic interface discovery.
+    act: Inspect zeek.conf and the live log directory.
+    assert: The metrics port and at least one AF_PACKET interface are
+        configured, and Zeek logs are available as real files at /var/log/zeek.
+    """
+    wait_for_file(juju, deployment, f"{ZEEK_LOG_DIR}/conn.log")
+
+    for unit in deployment:
+        config = juju.exec(f"cat {ZEEK_CONF}", unit=unit).stdout
+        assert "metrics_port = 9991" in config
+        assert "interface = af_packet::" in config
+
+        # Loopback is excluded from automatic discovery.
+        assert "[interface lo]" not in config
+
+        juju.exec(f"mountpoint -q {ZEEK_LOG_DIR}", unit=unit)
+
+
+def test_explicit_interface_configuration(juju: jubilant.Juju, deployment: list[str]) -> None:
+    """
+    arrange: A deployed Zeek subordinate.
+    act: Configure an explicit interface and wait for reconciliation.
+    assert: The interface gets its own AF_PACKET worker entry.
+    """
+    unit = deployment[0]
+    links = juju.exec("ip -o link show", unit=unit).stdout.splitlines()
+    interface = next(
+        (line.split(": ", 2)[1] for line in links if line.split(": ", 2)[1] != "lo"),
+        "",
+    )
+    assert interface, "Could not determine a non-loopback interface"
+
+    juju.config(ZEEK_APP, {"monitored-interfaces": interface})
+    wait_for_active(juju, ZEEK_APP)
+
+    config = juju.exec(f"cat {ZEEK_CONF}", unit=unit).stdout
+    assert f"interface = af_packet::{interface}" in config
+
+    # Leave the model in automatic-discovery mode for the remaining tests.
+    juju.config(ZEEK_APP, {"monitored-interfaces": ""})
+    wait_for_active(juju, ZEEK_APP)
+
+
+def test_metrics_endpoints(juju: jubilant.Juju, deployment: list[str]) -> None:
+    """
+    arrange: A deployed Zeek subordinate.
+    act: Query the manager, logger, proxy and first worker metrics endpoints.
+    assert: Each endpoint exposes Zeek-specific metrics.
+    """
+    unit = deployment[0]
+    for port in (9991, 9992, 9993, 9994):
+        output = juju.exec(f"curl -fsS http://localhost:{port}/metrics", unit=unit).stdout
+        assert re.search(r"^zeek_\w+", output, re.MULTILINE), (
+            f"no Zeek metric on port {port}:\n{output[:300]}"
+        )
+
+
+def test_invalid_interface_blocks_and_recovers(juju: jubilant.Juju, deployment: list[str]) -> None:
+    """
+    arrange: A deployed Zeek subordinate.
+    act: Configure a missing interface, then restore automatic discovery.
+    assert: The unit blocks with the validation message and returns to active
+        without a manual resolve.
+    """
+    missing = "zeek-missing0"
+    juju.config(ZEEK_APP, {"monitored-interfaces": missing})
+    blocked = juju.wait(
+        lambda status: jubilant.all_blocked(status, ZEEK_APP),
+        timeout=juju.wait_timeout,
+        error=jubilant.any_error,
+    )
+    assert missing in blocked.apps[ZEEK_APP].app_status.message
+
+    juju.config(ZEEK_APP, {"monitored-interfaces": ""})
+    wait_for_active(juju, ZEEK_APP)
+
+    for unit in deployment:
+        config = juju.exec(f"cat {ZEEK_CONF}", unit=unit).stdout
+        assert missing not in config

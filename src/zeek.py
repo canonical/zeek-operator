@@ -18,6 +18,7 @@ import platform
 import pwd
 import subprocess  # nosec B404 - host tools
 import tempfile
+import typing
 from pathlib import Path
 
 from charmlibs import apt, systemd
@@ -36,7 +37,10 @@ from constants import (
     ZEEK_CONFIG_FILE,
     ZEEK_GROUP,
     ZEEK_LOG_DIR,
+    ZEEK_LOG_MOUNT_FILE,
+    ZEEK_LOG_MOUNT_UNIT,
     ZEEK_LOGGER_DIR,
+    ZEEK_METRICS_BASE_PORT,
     ZEEK_PACKAGE,
     ZEEK_PACKAGE_VERSION_BY_CODENAME,
     ZEEK_PREFIX,
@@ -54,6 +58,61 @@ from errors import (
 from helpers import _run, render_zeek_config, section_names
 
 logger = logging.getLogger(__name__)
+
+
+def metrics_endpoints(interfaces: list[str]) -> list[dict[str, typing.Any]]:
+    """Build cos-agent scrape configurations for every Zeek process.
+
+    Args:
+        interfaces: Interfaces being monitored.
+
+    Returns:
+        A list of Prometheus scrape configurations pointing at localhost ports.
+    """
+    sections = section_names(interfaces)
+    endpoints = [
+        _scrape_config("manager", ZEEK_METRICS_BASE_PORT),
+        _scrape_config("logger", ZEEK_METRICS_BASE_PORT + 1),
+        _scrape_config("proxy", ZEEK_METRICS_BASE_PORT + 2),
+    ]
+    for index, interface in enumerate(interfaces):
+        endpoints.append(
+            _scrape_config(
+                f"worker_{sections[interface]}",
+                ZEEK_METRICS_BASE_PORT + 3 + index,
+                {"zeek_interface": interface},
+            )
+        )
+    return endpoints
+
+
+def _scrape_config(
+    process: str, port: int, extra_labels: dict[str, str] | None = None
+) -> dict[str, typing.Any]:
+    """Build one cos-agent scrape configuration.
+
+    Args:
+        process: Zeek process name used in the job name.
+        port: Local metrics port.
+        extra_labels: Additional Prometheus labels.
+
+    Returns:
+        A Prometheus scrape configuration dictionary.
+    """
+    labels = {
+        "zeek_process": process,
+        **(extra_labels or {}),
+    }
+    return {
+        "job_name": f"zeek_{process}",
+        "metrics_path": "/metrics",
+        "static_configs": [
+            {
+                "targets": [f"localhost:{port}"],
+                "labels": labels,
+            }
+        ],
+    }
 
 
 class ZeekWorkload:
@@ -555,7 +614,16 @@ class ZeekWorkload:
         transient unlink failure does not keep the unit removing.
         """
         self.stop()
-        for path in (ZEEK_SYSTEMD_GENERATOR_WRAPPER, ZEEK_CONFIG_FILE, APT_PREFERENCES_FILE):
+        try:
+            _run([SYSTEMCTL, "disable", "--now", ZEEK_LOG_MOUNT_UNIT])
+        except ZeekError as exc:
+            logger.warning("Failed to stop %s: %s", ZEEK_LOG_MOUNT_UNIT, exc)
+        for path in (
+            ZEEK_SYSTEMD_GENERATOR_WRAPPER,
+            ZEEK_CONFIG_FILE,
+            APT_PREFERENCES_FILE,
+            ZEEK_LOG_MOUNT_FILE,
+        ):
             try:
                 path.unlink(missing_ok=True)
             except OSError as exc:
@@ -739,41 +807,80 @@ class ZeekWorkload:
             ) from exc
 
     def _ensure_directories(self) -> None:
-        """Create the Zeek spool directory and log symlink.
+        """Create the spool and mounted log directories.
 
-        Zeek's logger writes its live log files into its working directory.
-        That directory is exposed at ``/var/log/zeek`` through a symlink as a
-        stable host path.
-
-        The spool directory stays root-owned so the unprivileged Zeek user
-        cannot replace its subdirectories with symlinks. The generator creates
-        and owns the individual logger, queue, and archive directories when the
-        target starts.
+        Zeek's logger writes live logs into ``<spool>/logger-1``. That real
+        directory is bind-mounted at ``/var/log/zeek`` so OTel and other
+        collectors see real files while Zeek keeps its spool working directory
+        and relative rotation queue.
 
         Raises:
-            ZeekInstallError: If the log directory cannot be prepared.
+            ZeekInstallError: If the directories or mount unit cannot be
+                prepared.
         """
+        mount_unit = (
+            "[Unit]\n"
+            "Description=Expose Zeek live logs at /var/log/zeek\n"
+            "DefaultDependencies=no\n"
+            "After=local-fs.target\n"
+            "Before=zeek.target\n\n"
+            "[Mount]\n"
+            f"What={ZEEK_LOGGER_DIR}\n"
+            f"Where={ZEEK_LOG_DIR}\n"
+            "Type=none\n"
+            "Options=bind\n\n"
+            "[Install]\n"
+            "WantedBy=zeek.target\n"
+        )
         try:
             ZEEK_SPOOL_DIR.mkdir(parents=True, exist_ok=True)
             # Zeek needs execute permission to traverse the root-owned spool.
             os.chmod(ZEEK_SPOOL_DIR, 0o755)  # noqa: S103  # nosec B103
-        except OSError as exc:
-            raise ZeekInstallError(f"failed to prepare Zeek directories: {exc}") from exc
-
-        try:
+            ZEEK_LOGGER_DIR.mkdir(parents=True, exist_ok=True)
+            user = pwd.getpwnam(ZEEK_USER)
+            group = grp.getgrnam(ZEEK_GROUP)
+            os.chown(ZEEK_LOGGER_DIR, user.pw_uid, group.gr_gid)
             if ZEEK_LOG_DIR.is_symlink():
-                if ZEEK_LOG_DIR.resolve() == ZEEK_LOGGER_DIR.resolve():
-                    return
                 ZEEK_LOG_DIR.unlink()
-            elif ZEEK_LOG_DIR.exists():
-                if any(ZEEK_LOG_DIR.iterdir()):
-                    raise ZeekInstallError(
-                        f"{ZEEK_LOG_DIR} already exists and is not empty; refusing to replace it"
+            if not os.path.ismount(ZEEK_LOG_DIR) and ZEEK_LOG_DIR.is_dir():
+                entries = list(ZEEK_LOG_DIR.iterdir())
+                if entries:
+                    names = ", ".join(entry.name for entry in entries[:3])
+                    if len(entries) > 3:
+                        names += f" (+{len(entries) - 3} more)"
+                    logger.warning(
+                        "%s is not a mountpoint but contains %d entries; "
+                        "the bind mount will hide them: %s",
+                        ZEEK_LOG_DIR,
+                        len(entries),
+                        names,
                     )
-                ZEEK_LOG_DIR.rmdir()
-            ZEEK_LOG_DIR.symlink_to(ZEEK_LOGGER_DIR, target_is_directory=True)
-        except OSError as exc:
+            ZEEK_LOG_DIR.mkdir(parents=True, exist_ok=True)
+            ZEEK_LOG_MOUNT_FILE.parent.mkdir(parents=True, exist_ok=True)
+            changed = False
+            if (
+                not ZEEK_LOG_MOUNT_FILE.exists()
+                or ZEEK_LOG_MOUNT_FILE.read_text(encoding="utf-8") != mount_unit
+            ):
+                temporary = ZEEK_LOG_MOUNT_FILE.with_name(ZEEK_LOG_MOUNT_FILE.name + ".tmp")
+                temporary.write_text(mount_unit, encoding="utf-8")
+                os.chmod(temporary, 0o644)
+                os.replace(temporary, ZEEK_LOG_MOUNT_FILE)
+                changed = True
+            if changed:
+                systemd.daemon_reload()
+            if changed or not self._log_mount_active():
+                _run([SYSTEMCTL, "enable", "--now", ZEEK_LOG_MOUNT_UNIT])
+        except (OSError, systemd.SystemdError, ZeekError) as exc:
             raise ZeekInstallError(f"failed to prepare {ZEEK_LOG_DIR}: {exc}") from exc
+
+    @staticmethod
+    def _log_mount_active() -> bool:
+        """Return whether the log bind-mount unit is active."""
+        try:
+            return systemd.service_running(ZEEK_LOG_MOUNT_UNIT)
+        except systemd.SystemdError:
+            return False
 
     def _validate_config(self, content: str) -> None:
         """Validate ``zeek.conf`` with the upstream systemd generator.

@@ -3,6 +3,7 @@
 
 """Unit tests for the Zeek charm event handling."""
 
+import json
 import logging
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -14,7 +15,7 @@ import pytest
 import charm
 import state
 from charm import ZeekCharm
-from errors import ZeekError, ZeekServiceError
+from errors import ZeekError, ZeekInvalidConfigError, ZeekServiceError
 
 
 @pytest.fixture(name="workload")
@@ -372,3 +373,80 @@ def test_reconcile_skips_failure_snapshot_for_changed_config(
 
     workload.failed_services.assert_called_once_with(["eth0"])
     assert state_out.unit_status == ops.testing.ActiveStatus()
+
+
+def test_cos_agent_relation_publishes_all_process_endpoints(
+    workload: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    arrange: A cos-agent relation and two monitored interfaces.
+    act: Run the relation-joined hook.
+    assert: The unit databag contains scrape targets for every Zeek process.
+    """
+    context = ops.testing.Context(charm_type=ZeekCharm)
+    monkeypatch.setattr(state.CharmState, "select_interfaces", lambda _value: ["eth0", "eth1"])
+    relation = ops.testing.Relation(endpoint="cos-agent", interface="cos_agent")
+
+    state_out = context.run(
+        context.on.relation_joined(relation),
+        ops.testing.State(
+            config={"monitored-interfaces": "eth0,eth1"},
+            relations={relation},
+        ),
+    )
+
+    relation_out = state_out.get_relation(relation.id)
+    payload = json.loads(relation_out.local_unit_data["config"])
+    targets = sorted(
+        target
+        for job in payload["metrics_scrape_jobs"]
+        for static_config in job["static_configs"]
+        for target in static_config["targets"]
+    )
+
+    assert targets == [
+        "localhost:9991",
+        "localhost:9992",
+        "localhost:9993",
+        "localhost:9994",
+        "localhost:9995",
+    ]
+
+
+def test_cos_agent_publishes_base_jobs_when_interfaces_are_invalid(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """
+    arrange: A cos-agent relation and an invalid interface configuration.
+    act: Run the relation-joined hook.
+    assert: The base manager, logger and proxy jobs are published instead of
+        failing the hook.
+    """
+    context = ops.testing.Context(charm_type=ZeekCharm)
+
+    def fail(_value: str) -> list[str]:
+        raise ZeekInvalidConfigError("network interface(s) not found on this unit: missing0")
+
+    monkeypatch.setattr(state.CharmState, "select_interfaces", fail)
+    relation = ops.testing.Relation(endpoint="cos-agent", interface="cos_agent")
+
+    with caplog.at_level(logging.WARNING):
+        state_out = context.run(
+            context.on.relation_joined(relation),
+            ops.testing.State(
+                config={"monitored-interfaces": "missing0"},
+                relations={relation},
+            ),
+        )
+
+    payload = json.loads(state_out.get_relation(relation.id).local_unit_data["config"])
+    targets = sorted(
+        target
+        for job in payload["metrics_scrape_jobs"]
+        for static_config in job["static_configs"]
+        for target in static_config["targets"]
+    )
+    assert targets == ["localhost:9991", "localhost:9992", "localhost:9993"]
+    assert "COS scrape targets are empty" in caplog.text

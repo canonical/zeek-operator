@@ -7,6 +7,9 @@
 type: charm
 name: zeek-operator
 title: Zeek Operator
+charm-libs:
+  - lib: grafana_agent.cos_agent
+    version: "0"
 summary: Deploy and operate Zeek network security monitoring on a host.
 description: |
   The Zeek Operator is a machine subordinate charm that deploys Zeek, a
@@ -61,3 +64,14 @@ requires:
     description: |
       Implicit relation to the principal application. It ensures Zeek is
       scheduled on the same machine as the principal unit.
+
+provides:
+  cos-agent:
+    interface: cos_agent
+    limit: 1
+    optional: true
+    description: |
+      Exposes Zeek's Prometheus metrics endpoints to the COS agent, such
+      as the OpenTelemetry Collector machine charm. Each Zeek process
+      (manager, logger, proxy and workers) exposes its own metrics port on
+      localhost.

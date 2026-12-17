@@ -1,0 +1,20 @@
+# Copyright 2026 Canonical Ltd.
+# See LICENSE file for licensing details.
+
+version_schema: 2
+
+changes:
+- title: Add COS metrics, live log access and integration coverage
+  author: Ignavar
+  type: minor
+  description: |
+    Expose Zeek process metrics through cos-agent, bind-mount the real spool
+    logger directory at /var/log/zeek for log collectors, and add deployment
+    integration coverage for both supported Ubuntu bases.
+  urls:
+    pr:
+      - "https://github.com/canonical/zeek-operator/pull/19"
+    related_doc: null
+    related_issue: null
+  visibility: public
+  highlight: false

@@ -5,6 +5,7 @@
 
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -79,47 +80,92 @@ def test_stage_generator_wrapper_requires_generator(
         zeek.ZeekWorkload()._stage_generator_wrapper()
 
 
-def test_ensure_directories_links_log_directory(
+def test_ensure_directories_creates_log_mount(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """
-    arrange: Temporary spool and log paths.
-    act: Prepare the Zeek directories.
-    assert: The log directory is a symlink to the live logger directory.
+    arrange: Temporary spool, logger, log and mount-unit paths.
+    act: Prepare the Zeek directories twice.
+    assert: The real logger directory is bind-mounted at the log path and
+        systemd is asked to start the mount.
     """
     spool_dir = tmp_path / "spool"
     logger_dir = spool_dir / "logger-1"
     log_dir = tmp_path / "var-log-zeek"
+    mount_file = tmp_path / "var-log-zeek.mount"
+    commands: list[list[str]] = []
+    reloads: list[bool] = []
     monkeypatch.setattr(zeek, "ZEEK_SPOOL_DIR", spool_dir)
     monkeypatch.setattr(zeek, "ZEEK_LOGGER_DIR", logger_dir)
     monkeypatch.setattr(zeek, "ZEEK_LOG_DIR", log_dir)
+    monkeypatch.setattr(zeek, "ZEEK_LOG_MOUNT_FILE", mount_file)
+    monkeypatch.setattr(zeek, "ZEEK_LOG_MOUNT_UNIT", "var-log-zeek.mount")
+    monkeypatch.setattr(zeek.pwd, "getpwnam", lambda _name: SimpleNamespace(pw_uid=os.getuid()))
+    monkeypatch.setattr(zeek.grp, "getgrnam", lambda _name: SimpleNamespace(gr_gid=os.getgid()))
+
+    def run(command: list[str]) -> str:
+        commands.append(command)
+        return ""
+
+    replacements: list[Path] = []
+    real_replace = os.replace
+
+    def replace(source: str | os.PathLike[str], destination: str | os.PathLike[str]) -> None:
+        replacements.append(Path(destination))
+        if len(replacements) > 1:
+            raise AssertionError("the mount unit should only be written once")
+        real_replace(source, destination)
+
+    monkeypatch.setattr(zeek, "_run", run)
+    monkeypatch.setattr(zeek.os, "replace", replace)
+    monkeypatch.setattr(zeek.systemd, "daemon_reload", lambda: reloads.append(True))
+    monkeypatch.setattr(zeek.ZeekWorkload, "_log_mount_active", lambda _self: True)
+
+    workload = zeek.ZeekWorkload()
+    workload._ensure_directories()
+    workload._ensure_directories()
+
+    assert logger_dir.is_dir()
+    assert log_dir.is_dir()
+    assert not log_dir.is_symlink()
+    content = mount_file.read_text()
+    assert f"What={logger_dir}" in content
+    assert f"Where={log_dir}" in content
+    assert "Options=bind" in content
+    assert replacements == [mount_file]
+    assert commands == [[zeek.SYSTEMCTL, "enable", "--now", "var-log-zeek.mount"]]
+    assert reloads == [True]
+
+
+def test_ensure_directories_replaces_legacy_log_symlink(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """
+    arrange: A legacy /var/log/zeek symlink to the logger directory.
+    act: Prepare the Zeek directories.
+    assert: The symlink is replaced by a real directory exposed by the mount.
+    """
+    spool_dir = tmp_path / "spool"
+    logger_dir = spool_dir / "logger-1"
+    logger_dir.mkdir(parents=True)
+    log_dir = tmp_path / "var-log-zeek"
+    log_dir.symlink_to(logger_dir)
+    mount_file = tmp_path / "var-log-zeek.mount"
+    monkeypatch.setattr(zeek, "ZEEK_SPOOL_DIR", spool_dir)
+    monkeypatch.setattr(zeek, "ZEEK_LOGGER_DIR", logger_dir)
+    monkeypatch.setattr(zeek, "ZEEK_LOG_DIR", log_dir)
+    monkeypatch.setattr(zeek, "ZEEK_LOG_MOUNT_FILE", mount_file)
+    monkeypatch.setattr(zeek, "ZEEK_LOG_MOUNT_UNIT", "var-log-zeek.mount")
+    monkeypatch.setattr(zeek.pwd, "getpwnam", lambda _name: SimpleNamespace(pw_uid=os.getuid()))
+    monkeypatch.setattr(zeek.grp, "getgrnam", lambda _name: SimpleNamespace(gr_gid=os.getgid()))
+    monkeypatch.setattr(zeek, "_run", lambda _command: "")
+    monkeypatch.setattr(zeek.systemd, "daemon_reload", lambda: None)
 
     zeek.ZeekWorkload()._ensure_directories()
 
-    assert not logger_dir.exists()
-    assert log_dir.is_symlink()
-    assert log_dir.resolve() == logger_dir.resolve()
-
-
-def test_ensure_directories_refuses_to_replace_non_empty_log_directory(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """
-    arrange: An existing non-empty log directory.
-    act: Prepare the Zeek directories.
-    assert: The charm refuses to overwrite the directory.
-    """
-    spool_dir = tmp_path / "spool"
-    logger_dir = spool_dir / "logger-1"
-    log_dir = tmp_path / "var-log-zeek"
-    log_dir.mkdir()
-    (log_dir / "existing.log").write_text("data")
-    monkeypatch.setattr(zeek, "ZEEK_SPOOL_DIR", spool_dir)
-    monkeypatch.setattr(zeek, "ZEEK_LOGGER_DIR", logger_dir)
-    monkeypatch.setattr(zeek, "ZEEK_LOG_DIR", log_dir)
-
-    with pytest.raises(zeek.ZeekInstallError, match="not empty"):
-        zeek.ZeekWorkload()._ensure_directories()
+    assert log_dir.is_dir()
+    assert not log_dir.is_symlink()
+    assert f"What={logger_dir}" in mount_file.read_text()
 
 
 def test_ubuntu_codename_supported(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -646,3 +692,109 @@ def test_install_replaces_wrapper_without_stopping_unloaded_target(
 
     assert calls == []
     assert wrapper.read_text() == "new wrapper"
+
+
+def test_ensure_directories_reports_mount_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """
+    arrange: Temporary paths and a systemd reload that fails.
+    act: Prepare the Zeek directories.
+    assert: The failure is reported as an install error.
+    """
+    spool_dir = tmp_path / "spool"
+    logger_dir = spool_dir / "logger-1"
+    log_dir = tmp_path / "var-log-zeek"
+    mount_file = tmp_path / "var-log-zeek.mount"
+    monkeypatch.setattr(zeek, "ZEEK_SPOOL_DIR", spool_dir)
+    monkeypatch.setattr(zeek, "ZEEK_LOGGER_DIR", logger_dir)
+    monkeypatch.setattr(zeek, "ZEEK_LOG_DIR", log_dir)
+    monkeypatch.setattr(zeek, "ZEEK_LOG_MOUNT_FILE", mount_file)
+    monkeypatch.setattr(zeek, "ZEEK_LOG_MOUNT_UNIT", "var-log-zeek.mount")
+    monkeypatch.setattr(zeek.pwd, "getpwnam", lambda _name: SimpleNamespace(pw_uid=os.getuid()))
+    monkeypatch.setattr(zeek.grp, "getgrnam", lambda _name: SimpleNamespace(gr_gid=os.getgid()))
+    monkeypatch.setattr(zeek, "_run", lambda _command: "")
+
+    def fail() -> None:
+        raise zeek.systemd.SystemdError("reload failed")
+
+    monkeypatch.setattr(zeek.systemd, "daemon_reload", fail)
+
+    with pytest.raises(zeek.ZeekInstallError, match="failed to prepare"):
+        zeek.ZeekWorkload()._ensure_directories()
+
+
+def test_ensure_directories_enables_inactive_mount(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """
+    arrange: An existing, unchanged mount unit whose mount is not active.
+    act: Prepare the Zeek directories twice.
+    assert: The unchanged unit is not reloaded but the mount is enabled.
+    """
+    spool_dir = tmp_path / "spool"
+    logger_dir = spool_dir / "logger-1"
+    log_dir = tmp_path / "var-log-zeek"
+    mount_file = tmp_path / "var-log-zeek.mount"
+    commands: list[list[str]] = []
+    reloads: list[bool] = []
+    monkeypatch.setattr(zeek, "ZEEK_SPOOL_DIR", spool_dir)
+    monkeypatch.setattr(zeek, "ZEEK_LOGGER_DIR", logger_dir)
+    monkeypatch.setattr(zeek, "ZEEK_LOG_DIR", log_dir)
+    monkeypatch.setattr(zeek, "ZEEK_LOG_MOUNT_FILE", mount_file)
+    monkeypatch.setattr(zeek, "ZEEK_LOG_MOUNT_UNIT", "var-log-zeek.mount")
+    monkeypatch.setattr(zeek.pwd, "getpwnam", lambda _name: SimpleNamespace(pw_uid=os.getuid()))
+    monkeypatch.setattr(zeek.grp, "getgrnam", lambda _name: SimpleNamespace(gr_gid=os.getgid()))
+
+    def run(command: list[str]) -> str:
+        commands.append(command)
+        return ""
+
+    monkeypatch.setattr(zeek, "_run", run)
+    monkeypatch.setattr(zeek.systemd, "daemon_reload", lambda: reloads.append(True))
+    active = True
+    monkeypatch.setattr(zeek.ZeekWorkload, "_log_mount_active", lambda _self: active)
+
+    workload = zeek.ZeekWorkload()
+    workload._ensure_directories()
+    commands.clear()
+    reloads.clear()
+
+    active = False
+    workload._ensure_directories()
+
+    assert commands == [[zeek.SYSTEMCTL, "enable", "--now", "var-log-zeek.mount"]]
+    assert reloads == []
+
+
+def test_ensure_directories_warns_when_target_has_files(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """
+    arrange: A non-mounted log directory containing a file.
+    act: Prepare the Zeek directories.
+    assert: The bind mount is set up and the hidden files are logged.
+    """
+    spool_dir = tmp_path / "spool"
+    logger_dir = spool_dir / "logger-1"
+    log_dir = tmp_path / "var-log-zeek"
+    log_dir.mkdir()
+    (log_dir / "old.log").write_text("old")
+    mount_file = tmp_path / "var-log-zeek.mount"
+    monkeypatch.setattr(zeek, "ZEEK_SPOOL_DIR", spool_dir)
+    monkeypatch.setattr(zeek, "ZEEK_LOGGER_DIR", logger_dir)
+    monkeypatch.setattr(zeek, "ZEEK_LOG_DIR", log_dir)
+    monkeypatch.setattr(zeek, "ZEEK_LOG_MOUNT_FILE", mount_file)
+    monkeypatch.setattr(zeek, "ZEEK_LOG_MOUNT_UNIT", "var-log-zeek.mount")
+    monkeypatch.setattr(zeek.pwd, "getpwnam", lambda _name: SimpleNamespace(pw_uid=os.getuid()))
+    monkeypatch.setattr(zeek.grp, "getgrnam", lambda _name: SimpleNamespace(gr_gid=os.getgid()))
+    monkeypatch.setattr(zeek, "_run", lambda _command: "")
+    monkeypatch.setattr(zeek.systemd, "daemon_reload", lambda: None)
+
+    with caplog.at_level("WARNING"):
+        zeek.ZeekWorkload()._ensure_directories()
+
+    assert "not a mountpoint but contains 1 entries" in caplog.text
+    assert "old.log" in caplog.text
