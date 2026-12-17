@@ -3,6 +3,7 @@
 
 """Unit tests for the Zeek charm event handling."""
 
+import logging
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -13,7 +14,7 @@ import pytest
 import charm
 import state
 from charm import ZeekCharm
-from errors import ZeekError, ZeekInvalidConfigError, ZeekServiceError
+from errors import ZeekError, ZeekServiceError
 
 
 @pytest.fixture(name="workload")
@@ -56,8 +57,183 @@ def test_reconcile_events(
 
     workload.install.assert_called_once()
     workload.apply_config.assert_called_once_with(["eth0"])
+    workload.start.assert_not_called()
     assert state_out.unit_status == ops.testing.ActiveStatus()
     assert state_out.workload_version == "9.0.2"
+
+
+def test_config_changed_applies_explicit_interfaces(
+    workload: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    arrange: Configuration naming two interfaces.
+    act: Run the config-changed hook.
+    assert: Both interfaces are passed to the workload and the unit is active.
+    """
+    context = ops.testing.Context(charm_type=ZeekCharm)
+    monkeypatch.setattr(state, "interface_exists", lambda _name: True)
+
+    state_out = context.run(
+        context.on.config_changed(),
+        ops.testing.State(config={"monitored-interfaces": "eth0,eth1"}),
+    )
+
+    workload.apply_config.assert_called_once_with(["eth0", "eth1"])
+    workload.install.assert_called_once()
+    assert state_out.unit_status == ops.testing.ActiveStatus()
+
+
+@pytest.mark.parametrize(
+    ("config_value", "discovered", "expected_status"),
+    [
+        (
+            "eth9",
+            ["eth0"],
+            "network interface(s) not found on this unit: eth9",
+        ),
+        (
+            "",
+            ["docker0", "veth123"],
+            "no monitorable network interfaces found on this unit",
+        ),
+    ],
+)
+def test_config_changed_blocks_on_interface_error(
+    workload: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    config_value: str,
+    discovered: list[str],
+    expected_status: str,
+) -> None:
+    """
+    arrange: Configuration naming a missing interface, or discovery with none.
+    act: Run the config-changed hook.
+    assert: The unit is blocked with the validation message and nothing is
+        configured.
+    """
+    context = ops.testing.Context(charm_type=ZeekCharm)
+    monkeypatch.setattr(state, "discover_interfaces", lambda: discovered)
+    monkeypatch.setattr(state, "interface_exists", lambda name: name in discovered)
+
+    with caplog.at_level(logging.WARNING):
+        state_out = context.run(
+            context.on.config_changed(),
+            ops.testing.State(config={"monitored-interfaces": config_value}),
+        )
+
+    assert state_out.unit_status == ops.testing.BlockedStatus(expected_status)
+    assert expected_status in caplog.text
+    workload.install.assert_not_called()
+    workload.apply_config.assert_not_called()
+
+
+def test_config_changed_apply_failure_raises_service_error(
+    workload: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    arrange: A changed configuration whose apply step fails.
+    act: Run the config-changed hook.
+    assert: The service error propagates so Juju reports the unit in error.
+    """
+    context = ops.testing.Context(charm_type=ZeekCharm)
+    message = "failed to start zeek.target"
+
+    def select_eth0(_value: str) -> list[str]:
+        return ["eth0"]
+
+    workload.apply_config.side_effect = ZeekServiceError(message)
+    monkeypatch.setattr(state.CharmState, "select_interfaces", select_eth0)
+
+    with pytest.raises(ops.testing.errors.UncaughtCharmError) as exc_info:
+        context.run(
+            context.on.config_changed(),
+            ops.testing.State(config={"monitored-interfaces": ""}),
+        )
+
+    assert isinstance(exc_info.value.__cause__, ZeekServiceError)
+
+
+@pytest.mark.parametrize("event_name", ["stop", "remove"])
+def test_lifecycle_events(
+    workload: SimpleNamespace,
+    event_name: str,
+) -> None:
+    """
+    arrange: A deployed unit.
+    act: Run the stop or remove hook.
+    assert: The matching workload lifecycle method is called.
+    """
+    context = ops.testing.Context(charm_type=ZeekCharm)
+    event = getattr(context.on, event_name)
+    context.run(event(), ops.testing.State())
+
+    getattr(workload, event_name).assert_called_once()
+
+
+def test_reconcile_blocks_when_a_zeek_service_failed(
+    workload: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    arrange: A workload whose target is active but one worker service failed.
+    act: Run the config-changed hook.
+    assert: The unit is blocked and names the failed service.
+    """
+    context = ops.testing.Context(charm_type=ZeekCharm)
+    monkeypatch.setattr(state.CharmState, "select_interfaces", lambda _value: ["eth0"])
+    workload.failed_services.return_value = ["zeek-worker-enp5s0@1.service"]
+
+    state_out = context.run(
+        context.on.config_changed(),
+        ops.testing.State(config={"monitored-interfaces": ""}),
+    )
+
+    assert state_out.unit_status == ops.testing.BlockedStatus(
+        "Zeek services failed: zeek-worker-enp5s0@1.service; check monitored-interfaces"
+    )
+
+
+def test_reconcile_inspection_failure_raises_service_error(
+    workload: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    arrange: A workload whose failed-service inspection errors.
+    act: Run the config-changed hook.
+    assert: The service error propagates so Juju reports the unit in error.
+    """
+    context = ops.testing.Context(charm_type=ZeekCharm)
+    monkeypatch.setattr(state.CharmState, "select_interfaces", lambda _value: ["eth0"])
+    workload.failed_services.side_effect = ZeekServiceError("systemctl failed")
+
+    with pytest.raises(ops.testing.errors.UncaughtCharmError) as exc_info:
+        context.run(
+            context.on.config_changed(),
+            ops.testing.State(config={"monitored-interfaces": ""}),
+        )
+
+    assert isinstance(exc_info.value.__cause__, ZeekServiceError)
+
+
+def test_stop_event_logs_a_stop_failure(
+    workload: SimpleNamespace,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """
+    arrange: A workload whose stop fails during unit shutdown.
+    act: Run the stop hook.
+    assert: The failure is logged and the hook does not fail.
+    """
+    context = ops.testing.Context(charm_type=ZeekCharm)
+    workload.stop.side_effect = ZeekError("stop failed")
+
+    with caplog.at_level(logging.ERROR):
+        context.run(context.on.stop(), ops.testing.State())
+
+    assert "Failed to stop Zeek while stopping the unit" in caplog.text
 
 
 def test_reconcile_restarts_unchanged_config_before_blocking(
@@ -85,31 +261,26 @@ def test_reconcile_restarts_unchanged_config_before_blocking(
     )
 
 
-def test_reconcile_blocks_on_invalid_interface(
+def test_reconcile_starts_unchanged_config_once(
     workload: SimpleNamespace,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
-    arrange: Interface selection rejecting the configured interface.
+    arrange: An unchanged, healthy config.
     act: Run the config-changed hook.
-    assert: The unit is blocked with the validation message and nothing is
-        installed.
+    assert: Zeek starts once and the unit becomes active.
     """
     context = ops.testing.Context(charm_type=ZeekCharm)
-    message = "network interface(s) not found on this unit: eth9"
-
-    def fail(_value: str) -> list[str]:
-        raise ZeekInvalidConfigError(message)
-
-    monkeypatch.setattr(state.CharmState, "select_interfaces", fail)
+    monkeypatch.setattr(state.CharmState, "select_interfaces", lambda _value: ["eth0"])
+    workload.apply_config.return_value = False
 
     state_out = context.run(
         context.on.config_changed(),
-        ops.testing.State(config={"monitored-interfaces": "eth9"}),
+        ops.testing.State(config={"monitored-interfaces": ""}),
     )
 
-    workload.install.assert_not_called()
-    assert state_out.unit_status == ops.testing.BlockedStatus(message)
+    workload.start.assert_called_once()
+    assert state_out.unit_status == ops.testing.ActiveStatus()
 
 
 def test_reconcile_start_failure_raises_service_error(
@@ -124,29 +295,7 @@ def test_reconcile_start_failure_raises_service_error(
     context = ops.testing.Context(charm_type=ZeekCharm)
     monkeypatch.setattr(state.CharmState, "select_interfaces", lambda _value: ["eth0"])
     workload.apply_config.return_value = False
-    workload.start.side_effect = ZeekServiceError("failed to start zeek.target")
-
-    with pytest.raises(ops.testing.errors.UncaughtCharmError) as exc_info:
-        context.run(
-            context.on.config_changed(),
-            ops.testing.State(config={"monitored-interfaces": ""}),
-        )
-
-    assert isinstance(exc_info.value.__cause__, ZeekServiceError)
-
-
-def test_reconcile_inspection_failure_raises_service_error(
-    workload: SimpleNamespace,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """
-    arrange: A workload whose service inspection fails.
-    act: Run the config-changed hook.
-    assert: The service error propagates so Juju reports the unit in error.
-    """
-    context = ops.testing.Context(charm_type=ZeekCharm)
-    monkeypatch.setattr(state.CharmState, "select_interfaces", lambda _value: ["eth0"])
-    workload.failed_services.side_effect = ZeekServiceError("failed to query Zeek services")
+    workload.start.side_effect = ZeekServiceError("start failed")
 
     with pytest.raises(ops.testing.errors.UncaughtCharmError) as exc_info:
         context.run(
