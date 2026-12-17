@@ -1,4 +1,4 @@
-# Copyright 2025 Canonical Ltd.
+# Copyright 2026 Canonical Ltd.
 # See LICENSE file for licensing details.
 
 run "setup_tests" {
@@ -10,14 +10,12 @@ run "setup_tests" {
 run "basic_deploy" {
   variables {
     model_uuid = run.setup_tests.model_uuid
-    channel    = "latest/edge"
-    # renovate: depName="netbox-k8s"
-    revision = 1
+    channel    = "9/edge"
   }
 
   assert {
-    condition     = output.application.name == "netbox-k8s"
-    error_message = "netbox-k8s application name did not match expected"
+    condition     = output.application.name == "zeek"
+    error_message = "zeek application name did not match expected"
   }
 }
 
@@ -31,7 +29,7 @@ run "integration_test" {
   }
 
   assert {
-    condition     = data.external.app_status.result.status == "blocked"
-    error_message = "netbox-k8s app_name did not match expected"
+    condition     = data.external.app_status.result.status == "active"
+    error_message = "zeek application did not become active"
   }
 }
