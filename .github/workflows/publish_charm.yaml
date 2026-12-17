@@ -14,5 +14,6 @@ jobs:
       contents: write
     with:
       integration-workflow-name: integration_test.yaml
+      channel: 9/edge
     secrets:
       CHARMHUB_TOKEN: ${{ secrets.CHARMHUB_TOKEN }}
