@@ -26,7 +26,7 @@ resource "juju_application" "principal" {
 
   charm {
     base    = "ubuntu@24.04"
-    channel = "latest/stable"
+    channel = "9/edge"
     name    = "ubuntu"
   }
 
