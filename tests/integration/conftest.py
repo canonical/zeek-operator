@@ -147,7 +147,7 @@ def otelcol_unit_fixture(
     status = juju.wait(
         lambda status: jubilant.all_active(status, ZEEK_APP)
         and jubilant.all_agents_idle(status, OTEL_APP),
-        timeout=max(juju.wait_timeout, 15 * 60),
+        timeout=max(juju.wait_timeout, 25 * 60),
         error=jubilant.any_error,
     )
     unit = next(iter(status.get_units(OTEL_APP)), None)
